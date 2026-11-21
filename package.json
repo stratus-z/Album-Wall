@@ -1,8 +1,8 @@
 {
   "name": "album-wall",
-  "version": "0.9.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "唱片墙：连接公开唱片数据库，管理个人聆听记录",
+  "description": "Album Wall：基于 MySQL 8.4 原生 SQL 的个人唱片收藏与唱片墙数据库应用系统",
   "type": "module",
   "scripts": {
     "dev": "node --watch --env-file-if-exists=.env server.mjs",
@@ -10,6 +10,12 @@
     "start": "electron desktop/main.mjs",
     "desktop": "electron desktop/main.mjs",
     "setup:desktop": "install-electron",
+    "db:init": "node --env-file-if-exists=.env scripts/db-cli.mjs init",
+    "db:seed": "node --env-file-if-exists=.env scripts/db-cli.mjs seed",
+    "db:check": "node --env-file-if-exists=.env scripts/db-cli.mjs check",
+    "db:queries": "node --env-file-if-exists=.env scripts/db-cli.mjs queries",
+    "db:import-backup": "node --env-file-if-exists=.env scripts/db-cli.mjs import-backup",
+    "db:local": "node scripts/local-mysql.mjs",
     "test": "node --test tests/*.test.mjs",
     "package": "node scripts/package.mjs"
   },
@@ -21,6 +27,7 @@
     "electron": "44.4.3"
   },
   "dependencies": {
+    "mysql2": "^3.14.1",
     "opencc-js": "1.4.2"
   }
 }

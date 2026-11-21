@@ -1,767 +1,1965 @@
-import { createRecord, libraryStats, recordCategories, filterRecords, withListeningStatus, rankArtists, rankGenres, ratingDistribution } from './domain.js';
-import { LibraryStore, STORAGE_KEY } from './storage.js';
-import { catalogApi } from './api.js';
+import {
+  albumApi,
+  artistApi,
+  authApi,
+  catalogApi,
+  collectionApi,
+  dbApi,
+  labelApi,
+  listApi,
+  songApi
+} from './api.js';
 import { createWall, coverUrl } from './wall.js';
 import { attachCoverImages, setCoverImage } from './cover-loader.js';
-import { artistIdentityGroups } from './artist-identity.js';
-import { createCloudSync } from './cloud.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const PLACEHOLDER = new URL('./cover-placeholder.svg', import.meta.url).href;
-// localStorage may itself be unavailable in restrictive browser modes.
-const desktopLibrary = window.albumWallDesktop?.library ? {
-  load: () => window.albumWallDesktop.library.load(),
-  loadSync: () => window.albumWallDesktop.library.loadSync?.(),
-  save: data => window.albumWallDesktop.library.save(data),
-  saveSync: data => window.albumWallDesktop.library.saveSync?.(data),
-  createBackup: () => window.albumWallDesktop.library.createBackup(),
-  chooseSyncFolder: () => window.albumWallDesktop.library.chooseSyncFolder()
-} : null;
-const browserStorage = { getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value) };
-const store = new LibraryStore(browserStorage, { desktop: desktopLibrary });
-const cloudSync = createCloudSync(browserStorage);
-store.load();
 
-const state = {
-  view: 'home', status: 'all', query: '', discoveryQuery: '', artist: '', genre: '', minRating: '', sort: 'recent',
-  displayFilters: { status: 'all', artist: '', genre: '', minRating: '', query: '' },
-  panelFilters: { status: 'all', artist: '', genre: '', minRating: '0', maxRating: '10', includeUnrated: true, query: '' },
-  rankingMetric: 'albums',
-  search: { phase: 'idle', items: [], total: 0, nextOffset: 0, query: '', field: 'all', error: '' },
-  editing: null, quickRating: null, request: 0, controller: null
-};
-let activeRangeControl = null;
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const cover = coverUrl;
-const active = () => store.records.filter(record => !record.deletedAt);
-const findRecord = id => active().find(record => record.album.id === id);
-const categories = recordCategories;
-const scoreOptions = selected => '<option value="">选择分数…</option>' + Array.from({ length: 21 }, (_, index) => 10 - index * .5)
-  .map(score => '<option value="' + score + '"' + (selected === score ? ' selected' : '') + '>' + score.toFixed(1) + '</option>').join('');
+const esc = value =>
+  String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-function updateDetailRating() {
-  const input = $('#ratingInput');
-  const output = $('#ratingPreview');
-  if (!input || !output) return;
-  const unrated = input.dataset.unrated === 'true';
-  output.textContent = unrated ? '未评分' : Number(input.value).toFixed(1);
-  input.style.setProperty('--rating-progress', (Number(input.value) * 10) + '%');
-  input.setAttribute('aria-valuetext', unrated ? '未评分' : Number(input.value).toFixed(1) + ' 分');
-  $('#clearRatingBtn')?.toggleAttribute('hidden', unrated);
+function formatDuration(sec) {
+  if (sec === null || sec === undefined || !Number.isFinite(Number(sec))) return '—';
+  const total = Math.max(0, Math.round(Number(sec)));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 function toast(message) {
-  $('#toast').textContent = message;
-  $('#toast').classList.add('show');
+  const el = $('#toast');
+  el.textContent = message;
+  el.classList.add('show');
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => $('#toast').classList.remove('show'), 3500);
+  toast.timer = setTimeout(() => el.classList.remove('show'), 3600);
 }
 
-const attachCoverFallback = attachCoverImages;
+const state = {
+  user: null,
+  dbOnline: true,
+  dbError: '',
+  view: 'home',
+  discoverMode: 'external', // 'external' | 'local'
+  catalogTab: 'albums',     // 'albums' | 'artists' | 'labels' | 'songs'
+  catalogQuery: '',
+  // Collection view filters
+  filters: {
+    status: 'all',
+    artistId: '',
+    labelId: '',
+    listId: '',
+    minRating: '',
+    yearFrom: '',
+    yearTo: '',
+    q: '',
+    sort: 'recent'
+  },
+  // Wall display filters (kept independent yet syncable via "展示筛选结果")
+  displayFilters: {
+    status: 'all',
+    artistId: '',
+    labelId: '',
+    listId: '',
+    minRating: '',
+    yearFrom: '',
+    yearTo: '',
+    q: ''
+  },
+  // Dual-thumb range filter panel
+  panelFilters: {
+    status: 'all',
+    artistId: '',
+    labelId: '',
+    listId: '',
+    minRating: '0',
+    maxRating: '10',
+    includeUnrated: true,
+    yearFrom: '',
+    yearTo: '',
+    q: ''
+  },
+  rankingMetric: 'albums',
+  // Loaded server data
+  stats: null,
+  collections: [],
+  localAlbums: [],
+  lists: [],
+  activeListId: null,
+  activeListDetail: null,
+  history: [],
+  catalogItems: [],
+  allSongs: [],
+  // External search state
+  discoveryQuery: '',
+  search: { phase: 'idle', items: [], total: 0, nextOffset: 0, query: '', field: 'all', kind: 'studio', error: '' },
+  requestId: 0,
+  controller: null,
+  // Interactive state
+  quickRatingAlbumId: null,
+  editingDetail: null,
+  authMode: 'login',
+  entityModal: null
+};
 
-function refreshStats() {
-  const stats = libraryStats(store.records);
-  $('#statTotal').textContent = stats.total;
-  $('#statPlayed').textContent = stats.listened;
-  $('#statPercent').textContent = stats.percent + '%';
-  $('#statRating').textContent = stats.rating;
-  $('#statArtists').textContent = stats.artists;
-  $('#storageWarning').hidden = !store.error;
-  $('#storageWarning').textContent = store.error || '';
+let activeRangeControl = null;
+const welcomeWall = createWall($('#welcomeCanvas'), { welcome: true });
+const displayWall = createWall($('#displayCanvas'));
+
+// ============================================================================
+// Auth & DB Status Helpers
+// ============================================================================
+
+function updateAuthUI() {
+  const user = state.user;
+  $('#authBtn').textContent = user ? `${user.username} · 切换账号` : '未登录 · 登录';
+  $('#sidebarUser').textContent = user ? user.username : '未登录';
+  $('#sidebarAvatar').textContent = user ? user.username.slice(0, 1).toUpperCase() : '◉';
+  $('#welcomeAuthBtn').hidden = Boolean(user);
+  $('#authSignedInBox').hidden = !user;
+  if (user) {
+    $('#authCurrentName').textContent = user.username;
+    $('#authCurrentId').textContent = String(user.user_id);
+  }
 }
 
-function selectOptions(selector, values, selected, label) {
-  const element = $(selector);
-  element.innerHTML = '<option value="">' + label + '</option>' +
-    [...new Set(values)].sort((a, b) => a.localeCompare(b, 'zh-CN')).map(value => '<option value="' + esc(value) + '">' + esc(value) + '</option>').join('');
-  element.value = values.includes(selected) ? selected : '';
-  return element.value;
+async function checkDbStatus() {
+  try {
+    const status = await dbApi.status();
+    state.dbOnline = true;
+    state.dbError = '';
+    $('#dbStatusPill').classList.remove('offline');
+    $('#dbStatusLabel').textContent = `MySQL ${status.version.split('-')[0] || '8.4'}`;
+    $('#sidebarDbState').textContent = `${status.database} · ${status.counts.album} 专辑`;
+    $('#storageWarning').hidden = true;
+    return status;
+  } catch (error) {
+    state.dbOnline = false;
+    state.dbError = error.message;
+    $('#dbStatusPill').classList.add('offline');
+    $('#dbStatusLabel').textContent = '数据库未连接';
+    $('#sidebarDbState').textContent = 'MySQL 离线';
+    $('#storageWarning').hidden = false;
+    $('#storageWarning').textContent = `数据库连接失败：${error.message}。请确认本地 MySQL 8.4 已启动并运行 npm run db:init`;
+    return null;
+  }
 }
 
-function refreshFilters() {
-  const records = active();
-  const artists = artistIdentityGroups(records.flatMap(r => r.album.artists.length ? r.album.artists.map(a => a.name) : [r.album.artist]));
-  const artistElement = $('#artistFilter');
-  artistElement.innerHTML = '<option value="">所有艺人</option>' + artists.sort((a,b) => a.label.localeCompare(b.label, 'zh-CN')).map(({key,label}) => '<option value="' + esc(key) + '">' + esc(label) + '</option>').join('');
-  if (state.artist && artists.some(item => item.key === state.artist || item.label === state.artist)) artistElement.value = artists.find(item => item.key === state.artist || item.label === state.artist).key;
-  else { state.artist = ''; artistElement.value = ''; }
-  state.genre = selectOptions('#genreFilter', records.flatMap(categories), state.genre, '所有类别');
-  $$('[data-status]').forEach(button => {
-    const selected = button.dataset.status === state.status;
-    button.classList.toggle('active', selected);
-    button.setAttribute('aria-pressed', String(selected));
-  });
+async function refreshSession() {
+  try {
+    const res = await authApi.me();
+    state.user = res.authenticated ? res.user : null;
+  } catch {
+    state.user = null;
+  }
+  updateAuthUI();
 }
 
-function card(album, record, discover) {
-  const id = esc(album.id);
-  return '<article class="album-card">' +
-    '<button class="cover-wrap cover-button" data-open="' + id + '" aria-label="' + esc('查看 ' + album.title + '，' + album.artist) + '">' +
-    '<img class="cover" src="' + esc(PLACEHOLDER) + '" data-cover="' + esc(cover(album)) + '" alt="' + esc(album.title) + ' 封面" loading="lazy">' +
-    (record?.status === 'listened' ? '<span class="played-dot" title="已听过">✓</span>' : '') +
-    '<span class="quick">' + (record ? '编辑聆听记录' : '查看唱片') + '</span></button>' +
-    '<div class="album-title" title="' + esc(album.title) + '">' + esc(album.title) + '</div>' +
-    '<div class="album-artist" title="' + esc(album.artist) + '">' + esc(album.artist) + '</div>' +
-    '<div class="card-meta"><span>' + esc(album.year || '年份未知') + '</span><span>·</span>' +
-    (record?.rating !== null && record?.rating !== undefined ? '<span class="star">★ ' + record.rating.toFixed(1) + '</span>' : '<span>' + esc(record ? (record.status === 'listened' ? '听过 · 未评分' : '想听') : album.type) + '</span>') + '</div>' +
-    '<div class="listening-actions" role="group" aria-label="' + esc(album.title + ' 聆听状态') + '">' +
-    [['wanted', '♡ 想听'], ['listened', '✓ 听过']].map(([status, label]) => '<button class="listen-action" data-mark="' + id + '" data-mark-status="' + status + '" aria-label="' + esc('将 ' + album.title + ' 标记为' + (status === 'wanted' ? '想听' : '听过')) + '" aria-pressed="' + (record?.status === status) + '">' + label + '</button>').join('') + '</div>' +
-    (record?.status === 'listened' && state.quickRating === album.id ? '<div class="quick-rating"><label for="quick-rating-' + id + '">★ 直接评分</label>' +
-      '<div class="rating-slider"><input id="quick-rating-' + id + '" type="range" min="0" max="10" step="0.5" value="' + (record.rating ?? 0) + '" data-rate="' + id + '" aria-label="' + esc('为 ' + album.title + ' 快速评分') + '"><output data-rate-preview="' + id + '">' + (record.rating === null ? '未评分' : record.rating.toFixed(1)) + '</output></div>' +
-      '<button type="button" data-rate-close aria-label="暂不评分">×</button></div>' : '') +
-    '</article>';
+async function refreshStats() {
+  if (!state.user) {
+    state.stats = null;
+    $('#statTotal').textContent = '0';
+    $('#statPlayed').textContent = '0';
+    $('#statPercent').textContent = '0%';
+    $('#statRating').textContent = '—';
+    $('#statRatedNote').textContent = '/ 10';
+    $('#statArtists').textContent = '0';
+    return null;
+  }
+  try {
+    const stats = await collectionApi.stats();
+    state.stats = stats;
+    const s = stats.summary;
+    $('#statTotal').textContent = s.total;
+    $('#statPlayed').textContent = s.listened;
+    $('#statPercent').textContent = `${s.percent}%`;
+    $('#statRating').textContent = s.average !== null ? Number(s.average).toFixed(1) : '—';
+    $('#statRatedNote').textContent = `/ 10（${s.rated} 张已评）`;
+    $('#statArtists').textContent = s.artists;
+    populateFilterDropdowns(stats.filters);
+    return stats;
+  } catch (error) {
+    toast('统计加载失败：' + error.message);
+    return null;
+  }
+}
+
+function fillSelect(selector, items, idKey, labelKey, placeholder, selectedValue) {
+  const el = $(selector);
+  if (!el) return '';
+  const options = `<option value="">${placeholder}</option>` +
+    items.map(it => `<option value="${esc(it[idKey])}">${esc(it[labelKey])}</option>`).join('');
+  el.innerHTML = options;
+  const valStr = String(selectedValue ?? '');
+  const exists = items.some(it => String(it[idKey]) === valStr);
+  el.value = exists ? valStr : '';
+  return el.value;
+}
+
+function populateFilterDropdowns(filters) {
+  if (!filters) return;
+  state.filters.artistId = fillSelect('#artistFilter', filters.artists, 'artist_id', 'primary_name', '所有艺人', state.filters.artistId);
+  state.filters.labelId = fillSelect('#labelFilter', filters.labels, 'label_id', 'name', '所有厂牌', state.filters.labelId);
+  state.filters.listId = fillSelect('#listFilter', filters.lists, 'list_id', 'name', '全部清单', state.filters.listId);
+
+  state.displayFilters.artistId = fillSelect('#wallArtistFilter', filters.artists, 'artist_id', 'primary_name', '所有艺人', state.displayFilters.artistId);
+  state.displayFilters.labelId = fillSelect('#wallLabelFilter', filters.labels, 'label_id', 'name', '所有厂牌', state.displayFilters.labelId);
+  state.displayFilters.listId = fillSelect('#wallListFilter', filters.lists, 'list_id', 'name', '全部清单', state.displayFilters.listId);
+
+  state.panelFilters.artistId = fillSelect('#panelArtistFilter', filters.artists, 'artist_id', 'primary_name', '所有艺人', state.panelFilters.artistId);
+  state.panelFilters.labelId = fillSelect('#panelLabelFilter', filters.labels, 'label_id', 'name', '所有厂牌', state.panelFilters.labelId);
+  state.panelFilters.listId = fillSelect('#panelListFilter', filters.lists, 'list_id', 'name', '全部清单', state.panelFilters.listId);
+}
+
+// ============================================================================
+// Album Cards (Local DB Albums & External Search Results)
+// ============================================================================
+
+function dbAlbumCard(item, { showQuickActions = true } = {}) {
+  const albumId = item.album_id;
+  const status = item.status ?? item.my_status ?? null;
+  const rating = item.rating ?? item.my_rating ?? null;
+  const artistText = item.artist_names || '未知艺人';
+  const yearText = item.first_release_year || '年份未知';
+  const coverSrc = coverUrl(item);
+
+  return `
+    <article class="album-card">
+      <button class="cover-wrap cover-button" data-open-db="${albumId}" aria-label="查看 ${esc(item.title)}">
+        <img class="cover" src="${esc(PLACEHOLDER)}" data-cover="${esc(coverSrc)}" alt="${esc(item.title)} 封面" loading="lazy">
+        ${status === 'listened' ? '<span class="played-dot" title="已听过">✓</span>' : ''}
+        <span class="quick">${status ? '编辑收藏与曲目' : '查看专辑详情'}</span>
+      </button>
+      <div class="album-title" title="${esc(item.title)}">${esc(item.title)}</div>
+      <div class="album-artist" title="${esc(artistText)}">${esc(artistText)}</div>
+      <div class="card-meta">
+        <span>${esc(yearText)}</span><span>·</span>
+        ${rating !== null && rating !== undefined
+          ? `<span class="star">★ ${Number(rating).toFixed(1)}</span>`
+          : `<span>${esc(status === 'listened' ? '听过 · 未评分' : status === 'wish' ? '想听' : (item.album_type || 'album'))}</span>`}
+        ${item.track_count ? `<span>· ${item.track_count}首</span>` : ''}
+      </div>
+      ${showQuickActions ? `
+        <div class="listening-actions" role="group" aria-label="${esc(item.title)} 聆听状态">
+          <button class="listen-action" data-db-mark="${albumId}" data-mark-status="wish" aria-pressed="${status === 'wish'}">♡ 想听</button>
+          <button class="listen-action" data-db-mark="${albumId}" data-mark-status="listened" aria-pressed="${status === 'listened'}">✓ 听过</button>
+        </div>
+        ${status === 'listened' && state.quickRatingAlbumId === albumId ? `
+          <div class="quick-rating">
+            <label for="quick-rating-${albumId}">★ 评分</label>
+            <div class="rating-slider">
+              <input id="quick-rating-${albumId}" type="range" min="0" max="10" step="0.5" value="${rating ?? 8}" data-db-rate="${albumId}">
+              <output data-rate-preview="${albumId}">${rating === null ? '8.0' : Number(rating).toFixed(1)}</output>
+            </div>
+            <button type="button" data-rate-close aria-label="关闭快速评分">×</button>
+          </div>
+        ` : ''}
+      ` : ''}
+    </article>`;
+}
+
+function externalAlbumCard(album, index) {
+  const coverSrc = coverUrl(album);
+  return `
+    <article class="album-card">
+      <button class="cover-wrap cover-button" data-ext-import="${index}" data-ext-status="" aria-label="导入 ${esc(album.title)}">
+        <img class="cover" src="${esc(PLACEHOLDER)}" data-cover="${esc(coverSrc)}" alt="${esc(album.title)} 封面" loading="lazy">
+        <span class="quick">事务导入至本地 MySQL</span>
+      </button>
+      <div class="album-title" title="${esc(album.title)}">${esc(album.title)}</div>
+      <div class="album-artist" title="${esc(album.artist)}">${esc(album.artist)}</div>
+      <div class="card-meta"><span>${esc(album.year || '年份未知')}</span><span>·</span><span>${esc(album.source === 'apple' ? 'Apple' : 'MusicBrainz')}</span></div>
+      <div class="listening-actions" role="group">
+        <button class="listen-action" data-ext-import="${index}" data-ext-status="wish">♡ 导入并想听</button>
+        <button class="listen-action" data-ext-import="${index}" data-ext-status="listened">✓ 导入并听过</button>
+      </div>
+    </article>`;
 }
 
 function bindGrid(root = $('#albumGrid')) {
   if (!root) return;
-  attachCoverFallback(root);
-  root.querySelectorAll('[data-open]').forEach(button => button.addEventListener('click', () => openAlbum(button.dataset.open)));
-  root.querySelectorAll('[data-mark]').forEach(button => button.addEventListener('click', () => markAlbum(button.dataset.mark, button.dataset.markStatus)));
-  root.querySelectorAll('[data-rate]').forEach(slider => {
-    slider.addEventListener('input', () => {
-      const output = document.querySelector('[data-rate-preview="' + slider.dataset.rate + '"]');
-      if (output) output.textContent = Number(slider.value).toFixed(1);
-      slider.style.setProperty('--rating-progress', (Number(slider.value) * 10) + '%');
-    });
-    slider.addEventListener('change', () => rateAlbum(slider.dataset.rate, slider.value));
-    slider.dispatchEvent(new Event('input'));
+  attachCoverImages(root);
+
+  root.querySelectorAll('[data-open-db]').forEach(btn =>
+    btn.addEventListener('click', () => openAlbumModal(Number(btn.dataset.openDb)))
+  );
+
+  root.querySelectorAll('[data-db-mark]').forEach(btn =>
+    btn.addEventListener('click', () => quickMarkDbAlbum(Number(btn.dataset.dbMark), btn.dataset.markStatus))
+  );
+
+  root.querySelectorAll('[data-db-rate]').forEach(slider => {
+    const syncVisual = () => {
+      const val = Number(slider.value);
+      const output = root.querySelector(`[data-rate-preview="${slider.dataset.dbRate}"]`);
+      if (output) output.textContent = val.toFixed(1);
+      slider.style.setProperty('--rating-progress', `${val * 10}%`);
+    };
+    slider.addEventListener('input', syncVisual);
+    slider.addEventListener('change', () => quickRateDbAlbum(Number(slider.dataset.dbRate), Number(slider.value)));
+    syncVisual();
   });
-  root.querySelectorAll('[data-rate-close]').forEach(button => button.addEventListener('click', () => { state.quickRating = null; render(); }));
-  root.querySelectorAll('[data-discover]').forEach(button => button.addEventListener('click', () => setView('discover')));
-  root.querySelectorAll('[data-suggestion]').forEach(button => button.addEventListener('click', () => {
-    $('#searchInput').value = button.dataset.suggestion;
-    $('#searchField').value = 'artist';
-    search();
-  }));
-  root.querySelector('#retryBtn')?.addEventListener('click', () => search(state.search.items.length > 0));
+
+  root.querySelectorAll('[data-rate-close]').forEach(btn =>
+    btn.addEventListener('click', () => { state.quickRatingAlbumId = null; renderCurrentView(); })
+  );
+
+  root.querySelectorAll('[data-ext-import]').forEach(btn =>
+    btn.addEventListener('click', () => importExternalResult(Number(btn.dataset.extImport), btn.dataset.extStatus))
+  );
+
+  root.querySelectorAll('[data-discover]').forEach(btn =>
+    btn.addEventListener('click', () => setView('discover'))
+  );
+
+  root.querySelectorAll('[data-suggestion]').forEach(btn =>
+    btn.addEventListener('click', () => {
+      $('#searchInput').value = btn.dataset.suggestion;
+      $('#searchField').value = 'artist';
+      runExternalSearch(false);
+    })
+  );
+
+  root.querySelector('#retryBtn')?.addEventListener('click', () => runExternalSearch(state.search.items.length > 0));
 }
 
-function renderLibrary() {
-  refreshStats();
-  refreshFilters();
-  const records = filterRecords(store.records, state);
-  records.sort((a, b) => state.sort === 'title' ? a.album.title.localeCompare(b.album.title, 'zh-CN') :
-    state.sort === 'rating' ? (b.rating ?? -1) - (a.rating ?? -1) : Date.parse(b.addedAt) - Date.parse(a.addedAt));
-  $('#resultCount').textContent = records.length + ' 张';
-  $('#pagination').hidden = true;
-  if (!active().length) {
-    $('#albumGrid').innerHTML = '<div class="empty onboarding"><img src="' + esc(PLACEHOLDER) + '" alt="" class="empty-record"><div class="eyebrow">SIDE A / THE BEGINNING</div><h2>第一张唱片，从这里开始。</h2><p>找到让你心动的专辑，收藏它，再留下你的聆听故事。</p><button class="primary" data-discover>去发现唱片 ↗</button><div class="fine-print">每一段音乐记忆，都值得有一个位置。</div></div>';
-  } else if (!records.length) {
-    $('#albumGrid').innerHTML = '<div class="empty"><h2>还没有符合条件的唱片</h2><p>试试其他关键词，或切换艺人和类别。</p></div>';
-  } else $('#albumGrid').innerHTML = records.map(r => card(r.album, r, false)).join('');
-  bindGrid();
+async function quickMarkDbAlbum(albumId, status) {
+  if (!state.user) { openAuthModal(); toast('请先登录账号后再维护个人收藏'); return; }
+  const existing = state.collections.find(c => c.album_id === albumId);
+  if (existing && existing.status === status) {
+    if (status === 'listened') {
+      state.quickRatingAlbumId = albumId;
+      renderCurrentView();
+    }
+    return;
+  }
+  try {
+    // 遵守数据库规则：wish 状态 rating 必须为 null；listened 保留原评分或 null
+    const rating = status === 'wish' ? null : (existing?.rating ?? null);
+    const review = existing?.review ?? null;
+    await collectionApi.upsert(albumId, { status, rating, review });
+    state.quickRatingAlbumId = status === 'listened' ? albumId : null;
+    toast(status === 'wish' ? '已标记为想听（已清空评分与听过时间）' : '已标记为听过（触发器已自动记录听过时间）');
+    await Promise.all([refreshStats(), renderCurrentView()]);
+  } catch (error) {
+    toast('操作失败：' + error.message);
+  }
 }
 
-function panelArtistOptions() {
-  return artistIdentityGroups(active().flatMap(r => r.album.artists.length ? r.album.artists.map(a => a.name) : [r.album.artist]));
+async function quickRateDbAlbum(albumId, rating) {
+  if (!state.user) return;
+  const existing = state.collections.find(c => c.album_id === albumId);
+  try {
+    await collectionApi.upsert(albumId, { status: 'listened', rating, review: existing?.review ?? null });
+    state.quickRatingAlbumId = null;
+    toast(`已保存评分 ${rating.toFixed(1)} / 10`);
+    await Promise.all([refreshStats(), renderCurrentView()]);
+  } catch (error) {
+    toast('评分保存失败：' + error.message);
+  }
 }
 
-function refreshPanelFilters() {
-  const artists = panelArtistOptions();
-  const artist = $('#panelArtistFilter');
-  artist.innerHTML = '<option value="">所有艺人</option>' + artists.sort((a,b) => a.label.localeCompare(b.label, 'zh-CN')).map(({key,label}) => '<option value="' + esc(key) + '">' + esc(label) + '</option>').join('');
-  artist.value = artists.some(item => item.key === state.panelFilters.artist) ? state.panelFilters.artist : '';
-  state.panelFilters.artist = artist.value;
-  const genres = [...new Set(active().flatMap(categories))].sort((a,b) => a.localeCompare(b, 'zh-CN'));
-  const genre = $('#panelGenreFilter');
-  genre.innerHTML = '<option value="">所有类别</option>' + genres.map(value => '<option value="' + esc(value) + '">' + esc(value) + '</option>').join('');
-  genre.value = genres.includes(state.panelFilters.genre) ? state.panelFilters.genre : '';
-  state.panelFilters.genre = genre.value;
-  $('#panelStatusFilter').value = state.panelFilters.status;
-  $('#panelQueryFilter').value = state.panelFilters.query;
-  $('#filterMinRating').value = state.panelFilters.minRating;
-  $('#filterMaxRating').value = state.panelFilters.maxRating;
-  $('#filterIncludeUnrated').checked = state.panelFilters.includeUnrated;
-  updatePanelRangeSummary();
+async function importExternalResult(index, desiredStatus) {
+  if (!state.user) { openAuthModal(); toast('请先登录账号后再导入专辑至本地数据库'); return; }
+  const album = state.search.items[index];
+  if (!album) return;
+  toast(`正在拉取《${album.title}》曲目与厂牌并执行事务导入…`);
+  try {
+    const collectionIntent = desiredStatus ? { status: desiredStatus, rating: null, review: null } : null;
+    const res = await albumApi.importExternal(album, collectionIntent, true);
+    const trackCount = res.album.tracks?.length || 0;
+    const labelCount = res.album.labels?.length || 0;
+    toast(
+      `${res.imported ? '已事务导入' : '本地已存在，已复用'}《${res.album.title}》（${trackCount} 首曲目 · ${labelCount} 家厂牌）` +
+      (desiredStatus ? ` · 已加入${desiredStatus === 'wish' ? '想听' : '听过'}` : '')
+    );
+    await refreshStats();
+    if (!desiredStatus) {
+      await openAlbumModal(res.album.album_id);
+    } else if (desiredStatus === 'listened') {
+      state.quickRatingAlbumId = res.album.album_id;
+    }
+  } catch (error) {
+    toast('导入失败（事务已回滚）：' + error.message);
+  }
 }
 
-function updatePanelRangeSummary() {
-  const min = Number(state.panelFilters.minRating);
-  const max = Number(state.panelFilters.maxRating);
-  const output = $('#filterRatingSummary');
-  if (!output) return;
-  output.textContent = min === 0 && max === 10 ? '全部评分' : min === max ? min.toFixed(1) + ' 分' : min.toFixed(1) + '–' + max.toFixed(1) + ' 分';
-  const left = Math.max(0, Math.min(100, min * 10));
-  const right = Math.max(left, Math.min(100, max * 10));
-  $('.dual-range')?.style.setProperty('--range-left', left + '%');
-  $('.dual-range')?.style.setProperty('--range-right', right + '%');
-  updatePanelRangeLayers();
+// ============================================================================
+// Views Rendering
+// ============================================================================
+
+async function renderWelcome() {
+  await refreshStats();
+  let albums = [];
+  if (state.user) {
+    try {
+      const res = await collectionApi.list({ sort: 'rating' });
+      state.collections = res.items || [];
+      albums = state.collections;
+    } catch { albums = []; }
+  } else {
+    try {
+      const res = await albumApi.list({ limit: 40 });
+      albums = res.items || [];
+    } catch { albums = []; }
+  }
+  welcomeWall.setAlbums(albums);
+  $('#welcomeCaption').textContent = state.user
+    ? `${state.user.username} 的收藏 · ${albums.length} 张唱片`
+    : (albums.length ? `共享曲库预览 · ${albums.length} 张本地专辑` : '登录后开始收集唱片');
+  welcomeWall.show(albums.length > 0);
 }
 
-// The two native range thumbs overlap when both bounds are equal. Keep the
-// bound being edited on top, and choose a useful default at the endpoints so
-// a 10/10 (or 0/0) range can always be opened again with one drag.
-function updatePanelRangeLayers() {
-  const minInput = $('#filterMinRating');
-  const maxInput = $('#filterMaxRating');
-  if (!minInput || !maxInput) return;
-  const min = Number(state.panelFilters.minRating);
-  const max = Number(state.panelFilters.maxRating);
-  let minZ = 1;
-  let maxZ = 2;
-  if (min === max && max >= 10) { minZ = 3; maxZ = 2; }
-  else if (min === max && min <= 0) { minZ = 1; maxZ = 3; }
-  if (activeRangeControl === minInput) minZ = 4;
-  if (activeRangeControl === maxInput) maxZ = 4;
-  minInput.style.zIndex = String(minZ);
-  maxInput.style.zIndex = String(maxZ);
-}
+async function renderLibrary() {
+  if (!state.user) {
+    $('#loginGate').hidden = false;
+    $('#librarySection').hidden = true;
+    return;
+  }
+  $('#loginGate').hidden = true;
+  $('#librarySection').hidden = false;
+  await refreshStats();
 
-function renderPanelResults() {
-  const records = filterRecords(active(), state.panelFilters).sort((a,b) => Date.parse(b.addedAt) - Date.parse(a.addedAt));
-  $('#filterResultCount').textContent = records.length + ' 张';
-  $('#filterGrid').innerHTML = records.length ? records.map(record => card(record.album, record, false)).join('') : '<div class="empty"><h2>没有符合范围的唱片</h2><p>调整评分滑块或打开“包含未评分唱片”。</p></div>';
-  bindGrid($('#filterGrid'));
-}
-
-function renderFilterPanel() {
-  refreshStats();
-  refreshPanelFilters();
-  renderPanelResults();
-}
-
-function rankingRows(items, metric, type) {
-  const sorted = [...items].sort((a,b) => {
-    const av = metric === 'average' ? (a.average ?? -1) : a[metric];
-    const bv = metric === 'average' ? (b.average ?? -1) : b[metric];
-    return bv - av || a.name.localeCompare(b.name, 'zh-CN');
+  // Sync filter inputs
+  $$('#filterRow [data-status]').forEach(btn => {
+    const active = btn.dataset.status === state.filters.status;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
   });
-  if (!sorted.length) return '<div class="empty"><h2>收藏还不够多</h2><p>收藏并评分几张唱片后，这里会生成你的个人排行。</p></div>';
-  return sorted.slice(0, 20).map((item, index) => {
-    const primary = metric === 'average' ? (item.average === null ? '—' : item.average.toFixed(1)) : item[metric];
-    const suffix = metric === 'average' ? '/ 10 平均分' : metric === 'albums' ? '张收藏' : '张已听';
-    return '<div class="ranking-row"><span class="ranking-position">' + String(index + 1).padStart(2, '0') + '</span><div class="ranking-name"><strong>' + esc(item.name) + '</strong><span>' + item.albums + ' 张收藏 · ' + item.rated + ' 张有评分</span></div><div class="ranking-score"><b>' + primary + '</b><span>' + suffix + '</span></div></div>';
-  }).join('');
+  $('#ratingFilter').value = state.filters.minRating;
+  $('#yearFromFilter').value = state.filters.yearFrom;
+  $('#yearToFilter').value = state.filters.yearTo;
+  $('#sortSelect').value = state.filters.sort;
+
+  try {
+    const res = await collectionApi.list(state.filters);
+    state.collections = res.items || [];
+    $('#resultCount').textContent = `${state.collections.length} 张`;
+    $('#pagination').hidden = true;
+    if (!state.collections.length && !hasActiveCollectionFilters()) {
+      $('#albumGrid').innerHTML = `
+        <div class="empty onboarding">
+          <img src="${esc(PLACEHOLDER)}" alt="" class="empty-record">
+          <div class="eyebrow">SIDE A / EMPTY COLLECTION</div>
+          <h2>你的 MySQL 唱片墙还没有收藏</h2>
+          <p>可以去“发现与导入”搜索并事务导入真实专辑（含曲目与厂牌），或点击右上角“数据库与备份”一键导入 170 张演示唱片。</p>
+          <div class="button-row center-row">
+            <button class="primary" data-discover>发现并导入唱片 ↗</button>
+          </div>
+        </div>`;
+    } else if (!state.collections.length) {
+      $('#albumGrid').innerHTML = '<div class="empty"><h2>没有符合条件的收藏唱片</h2><p>试试放宽筛选条件、年份或评分限制。</p></div>';
+    } else {
+      $('#albumGrid').innerHTML = state.collections.map(item => dbAlbumCard(item)).join('');
+    }
+    bindGrid();
+  } catch (error) {
+    $('#albumGrid').innerHTML = `<div class="empty"><h2>查询失败</h2><p>${esc(error.message)}</p></div>`;
+  }
 }
 
-function renderRatingChart(records) {
-  const root = $('#ratingChart');
-  if (!root) return;
-  const buckets = ratingDistribution(records);
-  const max = Math.max(1, ...buckets.map(bucket => bucket.count));
-  const width = 680;
-  const height = 190;
-  const pad = { top: 18, right: 18, bottom: 38, left: 28 };
-  const plotWidth = width - pad.left - pad.right;
-  const plotHeight = height - pad.top - pad.bottom;
-  const x = index => pad.left + (buckets.length === 1 ? plotWidth / 2 : index * plotWidth / (buckets.length - 1));
-  const y = count => pad.top + plotHeight - (count / max) * plotHeight;
-  const points = buckets.map((bucket, index) => [x(index), y(bucket.count)]);
-  const line = points.map(([pointX, pointY], index) => (index ? 'L' : 'M') + pointX.toFixed(1) + ' ' + pointY.toFixed(1)).join(' ');
-  const area = line + ' L ' + x(buckets.length - 1).toFixed(1) + ' ' + (pad.top + plotHeight) + ' L ' + x(0).toFixed(1) + ' ' + (pad.top + plotHeight) + ' Z';
-  const grid = [0, .5, 1].map(ratio => {
-    const lineY = pad.top + plotHeight * ratio;
-    const value = Math.round(max * (1 - ratio));
-    return '<line x1="' + pad.left + '" x2="' + (width - pad.right) + '" y1="' + lineY.toFixed(1) + '" y2="' + lineY.toFixed(1) + '" class="chart-grid"/><text x="' + (pad.left - 8) + '" y="' + (lineY + 3).toFixed(1) + '" class="chart-y-label" text-anchor="end">' + value + '</text>';
-  }).join('');
-  const dots = points.map(([pointX, pointY], index) => '<circle cx="' + pointX.toFixed(1) + '" cy="' + pointY.toFixed(1) + '" r="4" class="chart-dot"><title>' + buckets[index].label + '：' + buckets[index].count + ' 张</title></circle>').join('');
-  const labels = buckets.map((bucket, index) => '<text x="' + x(index).toFixed(1) + '" y="' + (height - 12) + '" class="chart-x-label" text-anchor="middle">' + bucket.label + '</text>').join('');
-  const total = buckets.reduce((sum, bucket) => sum + bucket.count, 0);
-  root.innerHTML = '<div class="chart-head"><div><strong>评分分布</strong><span>' + total + ' 张已评分</span></div><span class="chart-legend"><i></i>我的评分</span></div>' +
-    '<svg class="rating-chart-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="评分分布曲线图">' + grid + '<path d="' + area + '" class="chart-area"></path><path d="' + line + '" class="chart-line"></path>' + dots + labels + '</svg>';
+function hasActiveCollectionFilters() {
+  const f = state.filters;
+  return f.status !== 'all' || f.artistId || f.labelId || f.listId || f.minRating !== '' || f.yearFrom || f.yearTo || f.q.trim();
 }
 
-function renderRankings() {
-  refreshStats();
-  const artists = rankArtists(store.records);
-  const genres = rankGenres(store.records).sort((a,b) => (b.average ?? -1) - (a.average ?? -1) || b.albums - a.albums);
-  $('#rankingCount').textContent = artists.length + ' 位艺人';
-  $('#genreRankingCount').textContent = genres.length + ' 个类别';
-  $('#rankingMetric').value = state.rankingMetric;
-  renderRatingChart(store.records);
-  $('#artistRanking').innerHTML = rankingRows(artists, state.rankingMetric, 'artist');
-  $('#genreRanking').innerHTML = genres.length ? genres.slice(0, 20).map((item,index) => '<div class="ranking-row"><span class="ranking-position">' + String(index + 1).padStart(2, '0') + '</span><div class="ranking-name"><strong>' + esc(item.name) + '</strong><span>' + item.rated + ' 张有评分</span></div><div class="ranking-score"><b>' + (item.average === null ? '—' : item.average.toFixed(1)) + '</b><span>/ 10 平均分</span></div></div>').join('') : '<div class="empty"><p>给唱片添加类别后，这里会显示类别排行。</p></div>';
-}
+async function renderDiscover() {
+  $('#loginGate').hidden = true;
+  $('#librarySection').hidden = false;
+  $$('[data-discover-mode]').forEach(btn => btn.classList.toggle('active', btn.dataset.discoverMode === state.discoverMode));
 
-function renderDiscovery() {
-  refreshStats();
+  if (state.discoverMode === 'local') {
+    $('#searchField').hidden = true;
+    $('#searchKind').hidden = true;
+    $('#searchBtn').hidden = true;
+    $('#searchInput').placeholder = '搜索本地 MySQL 专辑、艺人或厂牌…';
+    $('#pagination').hidden = true;
+    $('#libraryCaption').textContent = 'SHARED MYSQL CATALOG (ALBUM TABLE)';
+    try {
+      const res = await albumApi.list({ q: $('#searchInput').value.trim(), limit: 200 });
+      state.localAlbums = res.items || [];
+      $('#resultCount').textContent = `${state.localAlbums.length} 张本地专辑`;
+      $('#albumGrid').innerHTML = state.localAlbums.length
+        ? state.localAlbums.map(item => dbAlbumCard(item)).join('')
+        : '<div class="empty"><h2>本地曲库暂无匹配的专辑</h2><p>可切换到“外部音乐源检索”导入专辑，或点击“手动录入专辑”。</p></div>';
+      bindGrid();
+    } catch (error) {
+      $('#albumGrid').innerHTML = `<div class="empty"><h2>本地曲库加载失败</h2><p>${esc(error.message)}</p></div>`;
+    }
+    return;
+  }
+
+  // External MusicBrainz + Apple Music discovery
+  $('#searchField').hidden = false;
+  $('#searchKind').hidden = false;
+  $('#searchBtn').hidden = false;
+  $('#searchInput').placeholder = '搜索外部专辑或艺人（导入时自动获取曲目与厂牌），如：王菲、In Rainbows';
+  $('#libraryCaption').textContent = 'MUSICBRAINZ + APPLE MUSIC -> MYSQL TRANSACTION';
+
   const result = state.search;
-  $('#resultCount').textContent = result.phase === 'idle' ? 'MusicBrainz + Apple Music 公开目录' : result.total + ' 个结果';
+  $('#resultCount').textContent = result.phase === 'idle' ? 'MusicBrainz + Apple Music 公开目录' : `${result.total} 个结果`;
   $('#pagination').hidden = result.phase !== 'ready' || result.nextOffset >= Math.min(result.total, 10000);
   $('#searchBtn').textContent = result.phase === 'loading' ? '搜索中…' : '搜索';
-  $('#albumGrid').setAttribute('aria-busy', String(result.phase === 'loading'));
+
   if (result.phase === 'idle') {
-    $('#albumGrid').innerHTML = '<div class="empty discovery-empty"><div class="eyebrow">FIND YOUR NEXT RECORD</div><h2>下一张，会是什么声音？</h2><p>搜索专辑或艺人，将喜欢的唱片加入你的收藏。</p><div class="suggestions">' +
-      ['Radiohead', '王菲', 'Miles Davis', '坂本龍一'].map(name => '<button class="filter" data-suggestion="' + name + '">' + name + ' ↗</button>').join('') + '</div></div>';
+    $('#albumGrid').innerHTML = `
+      <div class="empty discovery-empty">
+        <div class="eyebrow">EXTERNAL SEARCH & ATOMIC MYSQL IMPORT</div>
+        <h2>检索公开唱片库，事务导入本地 MySQL</h2>
+        <p>选中任意专辑后，后端将在单事务内自动落库艺人、唱片公司、专辑、曲目作品与关联表；若任一步骤失败则整体回滚。</p>
+        <div class="suggestions">
+          ${['Radiohead', '王菲', 'Miles Davis', '万能青年旅店', '坂本龍一'].map(n => `<button class="filter" data-suggestion="${esc(n)}">${esc(n)} ↗</button>`).join('')}
+        </div>
+      </div>`;
   } else {
-    let html = result.items.map(album => card(album, findRecord(album.id), true)).join('');
-    if (result.phase === 'loading') html += '<div class="loading"><span class="spinner"></span>正在寻找唱片…</div>';
-    if (result.phase === 'error') html += '<div class="empty"><p>' + esc(result.error) + '</p><button class="secondary" id="retryBtn">重试</button></div>';
-    if (result.phase === 'ready' && !result.items.length) html = '<div class="empty"><h2>没有找到这张唱片</h2><p>试试更短的名称、英文名，或切换搜索范围。</p></div>';
+    let html = result.items.map((album, idx) => externalAlbumCard(album, idx)).join('');
+    if (result.phase === 'loading') html += '<div class="loading"><span class="spinner"></span>正在检索公开目录…</div>';
+    if (result.phase === 'error') html += `<div class="empty"><p>${esc(result.error)}</p><button class="secondary" id="retryBtn">重试</button></div>`;
+    if (result.phase === 'ready' && !result.items.length) html = '<div class="empty"><h2>没有找到相关唱片</h2><p>试试更短的名称、英文名，或切换发行类型。</p></div>';
     $('#albumGrid').innerHTML = html;
   }
   bindGrid();
 }
 
-const welcomeWall = createWall($('#welcomeCanvas'), { welcome: true });
-const displayWall = createWall($('#displayCanvas'));
-// The welcome wall is a quiet view of the user's own collection. Rated
-// records lead so the preview reflects taste; recent additions break ties.
-const wallAlbums = () => active().slice().sort((a, b) => {
-  const ratingA = a.rating === null ? -1 : a.rating;
-  const ratingB = b.rating === null ? -1 : b.rating;
-  return ratingB - ratingA || Date.parse(b.addedAt) - Date.parse(a.addedAt);
-}).map(record => record.album);
-
-function renderWelcome() {
-  refreshStats();
-  const albums = wallAlbums();
-  welcomeWall.setAlbums(albums);
-  $('#welcomeCaption').textContent = albums.length ? '我的收藏 · ' + albums.length + ' 张唱片' : '还没有收藏';
-  welcomeWall.show(albums.length > 0);
-}
-
-function renderWallDisplay() {
-  refreshStats();
-  const all = active();
-  const filters = state.displayFilters;
-  const wallArtists = artistIdentityGroups(all.flatMap(r => r.album.artists.length ? r.album.artists.map(a => a.name) : [r.album.artist]));
-  const wallArtistElement = $('#wallArtistFilter');
-  wallArtistElement.innerHTML = '<option value="">所有艺人</option>' + wallArtists.sort((a,b) => a.label.localeCompare(b.label, 'zh-CN')).map(({key,label}) => '<option value="' + esc(key) + '">' + esc(label) + '</option>').join('');
-  filters.artist = wallArtists.some(item => item.key === filters.artist || item.label === filters.artist) ? (wallArtists.find(item => item.key === filters.artist || item.label === filters.artist)?.key || '') : '';
-  wallArtistElement.value = filters.artist;
-  filters.genre = selectOptions('#wallGenreFilter', all.flatMap(categories), filters.genre, '所有类别');
-  $('#wallStatusFilter').value = filters.status;
-  $('#wallRatingFilter').value = filters.minRating;
-  $('#wallQueryFilter').value = filters.query;
-  const filtered = filters.status !== 'all' || filters.artist || filters.genre || filters.minRating !== '' || filters.query.trim();
-  const records = filterRecords(all, filters).sort((a,b) => Date.parse(b.addedAt)-Date.parse(a.addedAt));
-  const preview = !all.length && !filtered;
-  const albums = preview ? [] : records.map(record => record.album);
-  displayWall.setAlbums(albums);
-  $('#wallCount').textContent = preview ? '精选预览 · 尚未收藏' : '展示 ' + albums.length + ' / ' + all.length + ' 张收藏';
-  $('#wallFilterSummary').textContent = filters.minRating !== '' ? '我的评分 ≥ ' + Number(filters.minRating).toFixed(1) + ' · 不包含未评分唱片' : '筛选会同时应用于全屏展示与导出截图';
-  $('#wallEmpty').hidden = albums.length > 0;
-  $('#displayCanvas').hidden = !albums.length;
-  $('#exportWallBtn').disabled = !albums.length;
-  $('#pauseWallBtn').disabled = !albums.length;
-  $('#pauseWallBtn').textContent = displayWall.paused ? '继续滚动' : '暂停滚动';
-  displayWall.show(albums.length > 0);
-}
-
-async function download(blob, filename) {
-  if (window.albumWallDesktop) {
-    const result = await window.albumWallDesktop.saveFile({ bytes: await blob.arrayBuffer(), filename });
-    return result.saved;
-  }
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url; link.download = filename; link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-  return true;
-}
-
-async function exportWallScreenshot() {
-  const button = $('#exportWallBtn');
-  button.disabled = true; button.textContent = '正在导出…';
-  try {
-    const blob = await displayWall.export();
-    const saved = await download(blob, '唱片墙-' + new Date().toISOString().slice(0,10) + '.png');
-    if (saved) toast('当前墙面已保存为 PNG');
-  } catch (error) { toast('截图导出失败：' + error.message); }
-  finally { button.disabled = $('#displayCanvas').hidden; button.textContent = '导出 PNG 截图'; }
-}
-function render() {
-  welcomeWall.show(false); displayWall.show(false);
-  if (state.view === 'home') renderWelcome();
-  else if (state.view === 'discover') renderDiscovery();
-  else if (state.view === 'display') renderWallDisplay();
-  else if (state.view === 'rankings') renderRankings();
-  else if (state.view === 'filters') renderFilterPanel();
-  else renderLibrary();
-}
-
 function cancelSearch() {
-  clearTimeout(search.timer);
+  clearTimeout(runExternalSearch.timer);
   state.controller?.abort();
-  state.request += 1;
+  state.requestId += 1;
   if (state.search.phase === 'loading') state.search.phase = state.search.items.length ? 'ready' : 'idle';
 }
 
-function setView(view) {
-  cancelSearch();
-  const wasDiscovery = state.view === 'discover';
-  if (wasDiscovery) state.discoveryQuery = $('#searchInput').value;
-  state.view = view;
-  const discover = view === 'discover';
-  if (!discover) state.status = ['wanted', 'listened'].includes(view) ? view : 'all';
-  const title = { home: '聆听空间', wall: '我的唱片墙', discover: '发现唱片', listened: '听过的唱片', wanted: '想听清单', rankings: '我的排行', filters: '范围筛选', display: '墙面展示' }[view];
-  $('#pageTitle').textContent = title;
-  $('#breadcrumb').textContent = title;
-  document.title = title + ' · Album Wall';
-  const display = view === 'display';
-  const home = view === 'home';
-  const rankings = view === 'rankings';
-  const filters = view === 'filters';
-  $('#welcomeSection').hidden = !home;
-  $('.hero').hidden = home || display;
-  $('.stats').hidden = home || display;
-  $('.page-footer').hidden = home || display;
-  $('#pageDescription').textContent = discover ? '从熟悉的名字出发，遇见下一段旋律。' : display ? '让收藏的唱片缓慢地流动起来。' : rankings ? '看看哪些艺人和类别，最常出现在你的唱片墙上。' : filters ? '拖动评分范围，快速找出此刻想重听的唱片。' : '把听过的声音，留在属于你的墙上。';
-  $('#discoverBtn').hidden = discover || display;
-  $('#searchInput').value = discover ? state.discoveryQuery : state.query;
-  $('#searchInput').placeholder = discover ? '搜索专辑或艺人，如：王菲、In Rainbows' : '筛选我的唱片、艺人…';
-  $('#searchField').hidden = !discover;
-  $('#searchKind').hidden = !discover;
-  $('#searchBtn').hidden = !discover;
-  $('#filterRow').hidden = discover || display || rankings || filters;
-  $('#sortSelect').hidden = discover || display || rankings || filters;
-  $('#showFilteredWallBtn').hidden = discover || display || rankings || filters;
-  $('#librarySection').hidden = display || home || rankings || filters;
-  $('#wallDisplay').hidden = !display;
-  $('#rankingsSection').hidden = !rankings;
-  $('#filterSection').hidden = !filters;
-  $('#sectionTitle').firstChild.textContent = discover ? '搜索结果 ' : '唱片库 ';
-  $('#libraryCaption').textContent = discover ? 'MUSICBRAINZ + APPLE MUSIC' : 'PERSONAL COLLECTION';
-  $$('.nav button').forEach(button => {
-    const selected = button.dataset.view === view;
-    button.classList.toggle('active', selected);
-    if (selected) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
-  });
-  render();
-  if (discover) $('#searchInput').focus();
-}
-
-async function search(loadMore = false) {
+async function runExternalSearch(loadMore = false) {
   const query = $('#searchInput').value.trim();
   if (query.length < 2) { toast('请输入至少 2 个字符'); return; }
   cancelSearch();
-  const request = state.request;
+  const reqId = state.requestId;
   const field = $('#searchField').value;
   const kind = $('#searchKind').value;
   if (query !== state.search.query || field !== state.search.field || kind !== state.search.kind) loadMore = false;
   const offset = loadMore ? state.search.nextOffset : 0;
   state.discoveryQuery = query;
   state.controller = new AbortController();
-  state.search = { ...state.search, phase: 'loading', query, field, kind, error: '', ...(loadMore ? {} : { items: [], total: 0, nextOffset: 0 }) };
-  renderDiscovery();
+  state.search = {
+    ...state.search,
+    phase: 'loading',
+    query,
+    field,
+    kind,
+    error: '',
+    ...(loadMore ? {} : { items: [], total: 0, nextOffset: 0 })
+  };
+  renderDiscover();
   try {
     const data = await catalogApi.search({ query, field, kind, offset, signal: state.controller.signal });
-    if (request !== state.request || state.view !== 'discover') return;
-    const items = [...state.search.items, ...data.results];
-    state.search = { ...state.search, phase: 'ready', items: [...new Map(items.map(a => [a.id, a])).values()], total: data.total, nextOffset: offset + data.results.length };
-    // Stop pagination if upstream unexpectedly returns an empty page.
+    if (reqId !== state.requestId || state.view !== 'discover' || state.discoverMode !== 'external') return;
+    const merged = [...state.search.items, ...data.results];
+    state.search = {
+      ...state.search,
+      phase: 'ready',
+      items: [...new Map(merged.map(a => [a.id, a])).values()],
+      total: data.total,
+      nextOffset: offset + data.results.length
+    };
     if (!data.results.length) state.search.nextOffset = data.total;
   } catch (error) {
-    if (request !== state.request || error.name === 'AbortError') return;
+    if (reqId !== state.requestId || error.name === 'AbortError') return;
     state.search.phase = 'error';
-    state.search.error = error.message === 'Failed to fetch' ? '无法连接服务，请检查网络后重试。' : error.message;
+    state.search.error = error.message;
   }
-  if (request === state.request && state.view === 'discover') renderDiscovery();
+  if (reqId === state.requestId && state.view === 'discover') renderDiscover();
 }
 
-function markAlbum(id, status) {
-  store.load();
-  const existing = findRecord(id);
-  const album = existing?.album || state.search.items.find(a => a.id === id);
-  if (!album) return;
-  if (existing?.status === status) {
-    if (status === 'listened') {
-      state.quickRating = id;
-      render();
-      requestAnimationFrame(() => document.querySelector('[data-rate="' + id + '"]')?.focus());
-    }
+// ============================================================================
+// E6: 专题清单视图（album_list + album_list_item + sp_swap_list_items）
+// ============================================================================
+
+async function renderListsView() {
+  if (!state.user) {
+    $('#loginGate').hidden = false;
+    $('#listsSection').hidden = true;
     return;
   }
+  $('#loginGate').hidden = true;
+  $('#listsSection').hidden = false;
+  await refreshStats();
+
   try {
-    store.put(withListeningStatus(existing || createRecord(album), status));
-    state.quickRating = status === 'listened' ? id : null;
-    render();
-    if (status === 'listened') requestAnimationFrame(() => document.querySelector('[data-rate="' + id + '"]')?.focus());
-    toast(album.title + (status === 'wanted' ? ' · 已标记想听' : ' · 已标记听过，可以直接评分'));
+    const [listsRes, albumsRes] = await Promise.all([listApi.list(), albumApi.list({ limit: 300 })]);
+    state.lists = listsRes.items || [];
+    state.localAlbums = albumsRes.items || [];
+    $('#listsTotalCount').textContent = `${state.lists.length} 个`;
+
+    if (!state.lists.length) {
+      $('#listsIndex').innerHTML = '<div class="empty"><p>还没有专题清单，点击“新建清单”创建你的第一个清单（支持空清单）。</p></div>';
+      state.activeListId = null;
+      state.activeListDetail = null;
+      $('#listDetailEmpty').hidden = false;
+      $('#listDetailBody').hidden = true;
+      return;
+    }
+
+    if (!state.activeListId || !state.lists.some(l => l.list_id === state.activeListId)) {
+      state.activeListId = state.lists[0].list_id;
+    }
+
+    $('#listsIndex').innerHTML = state.lists.map(l => `
+      <button class="list-card ${l.list_id === state.activeListId ? 'active' : ''}" data-select-list="${l.list_id}">
+        <strong>${esc(l.name)}</strong>
+        <span>${l.item_count} 张专辑 · ${l.collected_count} 张已收藏${l.average_rating !== null ? ` · 均分 ${Number(l.average_rating).toFixed(1)}` : ''}</span>
+      </button>
+    `).join('');
+
+    $('#listsIndex').querySelectorAll('[data-select-list]').forEach(btn =>
+      btn.addEventListener('click', () => {
+        state.activeListId = Number(btn.dataset.selectList);
+        renderListsView();
+      })
+    );
+
+    const detailRes = await listApi.get(state.activeListId);
+    const detail = detailRes.list;
+    state.activeListDetail = detail;
+
+    $('#listDetailEmpty').hidden = true;
+    $('#listDetailBody').hidden = false;
+    $('#activeListName').textContent = detail.name;
+    $('#activeListDesc').textContent = detail.description || '暂无清单说明';
+
+    const existingIds = new Set(detail.items.map(i => i.album_id));
+    const availableAlbums = state.localAlbums.filter(a => !existingIds.has(a.album_id));
+    $('#addAlbumToListSelect').innerHTML = availableAlbums.length
+      ? availableAlbums.map(a => `<option value="${a.album_id}">${esc(a.title)} — ${esc(a.artist_names || '未知艺人')}${a.my_status ? '' : '（本地未收藏）'}</option>`).join('')
+      : '<option value="">全部本地专辑均已在此清单中</option>';
+
+    if (!detail.items.length) {
+      $('#listItemsContainer').innerHTML = '<div class="empty"><p>当前为空清单（E6 独立生命周期验证）。你可以从上方下拉框添加任意本地专辑（包括未收藏的专辑）。</p></div>';
+    } else {
+      $('#listItemsContainer').innerHTML = detail.items.map((item, idx) => `
+        <div class="list-item-row">
+          <div class="list-order-num">#${item.display_order}</div>
+          <img class="list-item-thumb" src="${esc(PLACEHOLDER)}" data-cover="${esc(coverUrl(item))}" alt="" data-open-db="${item.album_id}">
+          <div class="list-item-meta">
+            <strong data-open-db="${item.album_id}">${esc(item.title)}</strong>
+            <span>${esc(item.artist_names || '未知艺人')} · ${item.first_release_year || '年份未知'} · ${
+              item.status === 'listened'
+                ? `听过${item.rating !== null ? ` ★ ${Number(item.rating).toFixed(1)}` : ' · 未评分'}`
+                : item.status === 'wish' ? '想听' : '本地未收藏'
+            }</span>
+          </div>
+          <div class="list-item-actions">
+            <button class="secondary small-btn" data-swap-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="与上一项原子交换顺序">↑</button>
+            <button class="secondary small-btn" data-swap-down="${idx}" ${idx === detail.items.length - 1 ? 'disabled' : ''} title="与下一项原子交换顺序">↓</button>
+            <button class="secondary small-btn danger-outline" data-remove-from-list="${item.album_id}" title="移出清单">移除</button>
+          </div>
+        </div>
+      `).join('');
+
+      attachCoverImages($('#listItemsContainer'));
+      $('#listItemsContainer').querySelectorAll('[data-open-db]').forEach(el =>
+        el.addEventListener('click', () => openAlbumModal(Number(el.dataset.openDb)))
+      );
+      $('#listItemsContainer').querySelectorAll('[data-swap-up]').forEach(btn =>
+        btn.addEventListener('click', async () => {
+          const i = Number(btn.dataset.swapUp);
+          const items = state.activeListDetail.items;
+          if (i <= 0) return;
+          try {
+            await listApi.swap(detail.list_id, items[i - 1].album_id, items[i].album_id);
+            toast('已通过存储过程 sp_swap_list_items 原子交换顺序');
+            renderListsView();
+          } catch (error) { toast(error.message); }
+        })
+      );
+      $('#listItemsContainer').querySelectorAll('[data-swap-down]').forEach(btn =>
+        btn.addEventListener('click', async () => {
+          const i = Number(btn.dataset.swapDown);
+          const items = state.activeListDetail.items;
+          if (i >= items.length - 1) return;
+          try {
+            await listApi.swap(detail.list_id, items[i].album_id, items[i + 1].album_id);
+            toast('已通过存储过程 sp_swap_list_items 原子交换顺序');
+            renderListsView();
+          } catch (error) { toast(error.message); }
+        })
+      );
+      $('#listItemsContainer').querySelectorAll('[data-remove-from-list]').forEach(btn =>
+        btn.addEventListener('click', async () => {
+          try {
+            await listApi.removeItem(detail.list_id, Number(btn.dataset.removeFromList));
+            toast('已从专题清单移除（未删除本地专辑与个人收藏）');
+            renderListsView();
+          } catch (error) { toast(error.message); }
+        })
+      );
+    }
+  } catch (error) {
+    $('#listsIndex').innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
   }
-  catch (error) { toast(error.message); }
 }
 
-function rateAlbum(id, value) {
-  if (value === '') return;
-  store.load();
-  const record = findRecord(id);
-  if (!record) return;
+// ============================================================================
+// 资料库管理视图（E2 艺人 / E3 专辑 / E4 唱片公司 / E5 歌曲作品完整 CRUD）
+// ============================================================================
+
+async function renderCatalogView() {
+  $('#loginGate').hidden = true;
+  $('#catalogSection').hidden = false;
+  $$('[data-catalog-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.catalogTab === state.catalogTab));
+  const tab = state.catalogTab;
+  const q = state.catalogQuery;
+  const createLabels = { albums: '＋ 新增专辑', artists: '＋ 新增艺人', labels: '＋ 新增唱片公司', songs: '＋ 新增歌曲作品' };
+  $('#catalogCreateBtn').textContent = createLabels[tab];
+
   try {
-    const rating = Number(value);
-    store.put({ ...record, status: 'listened', rating, updatedAt: new Date().toISOString() });
-    state.quickRating = null;
-    render();
-    toast(record.album.title + ' · 已评分 ' + rating.toFixed(1));
-  } catch (error) { toast(error.message); }
-}
-
-function openAlbum(id) {
-  const record = findRecord(id);
-  const album = record?.album || state.search.items.find(a => a.id === id);
-  if (!album) return;
-  state.editing = record ? structuredClone(record) : createRecord(album);
-  $('#albumHeading').textContent = album.title;
-  $('#detailArtist').textContent = album.artist;
-  $('#detailMeta').textContent = [album.year || '年份未知', album.type].filter(Boolean).join(' · ');
-  $('#detailGenres').innerHTML = (album.genres.length ? album.genres : ['类别待补充']).map(g => '<span class="tag">' + esc(g) + '</span>').join('');
-  setCoverImage($('#detailCover'), cover(album));
-  $('#detailCover').alt = album.title + ' 封面';
-  $('#sourceLink').hidden = !['musicbrainz', 'apple'].includes(album.source);
-  if (album.source === 'musicbrainz') {
-    $('#sourceLink').textContent = '在 MusicBrainz 查看 ↗';
-    $('#sourceLink').href = 'https://musicbrainz.org/release-group/' + album.id;
-  } else if (album.source === 'apple') {
-    const match = /^apple-(TW|HK|US|GB)-(\d{1,20})$/.exec(album.id);
-    $('#sourceLink').textContent = '在 Apple Music 查看 ↗';
-    $('#sourceLink').href = match ? `https://music.apple.com/${match[1].toLowerCase()}/album/${match[2]}` : '#';
+    if (tab === 'albums') {
+      const res = await albumApi.list({ q, limit: 300 });
+      state.catalogItems = res.items || [];
+      $('#catalogTableWrap').innerHTML = renderTable(
+        ['ID', '专辑标题', '类型', '年份', '参与艺人', '唱片公司', '曲目数', '来源', '操作'],
+        state.catalogItems.map(a => [
+          a.album_id,
+          `<strong>${esc(a.title)}</strong>`,
+          esc(a.album_type),
+          a.first_release_year ?? '—',
+          esc(a.artist_names || '—'),
+          esc(a.label_names || '—'),
+          `${a.track_count || 0} 首`,
+          esc(a.external_source || 'local'),
+          `<div class="row-actions">
+            <button class="secondary small-btn" data-cat-open-album="${a.album_id}">详情 / 维护</button>
+            <button class="secondary small-btn danger-outline" data-cat-del-album="${a.album_id}">删除</button>
+          </div>`
+        ])
+      );
+      $('#catalogTableWrap').querySelectorAll('[data-cat-open-album]').forEach(b =>
+        b.addEventListener('click', () => openAlbumModal(Number(b.dataset.catOpenAlbum), 'manage'))
+      );
+      $('#catalogTableWrap').querySelectorAll('[data-cat-del-album]').forEach(b =>
+        b.addEventListener('click', () => deleteCatalogEntity('album', Number(b.dataset.catDelAlbum)))
+      );
+    } else if (tab === 'artists') {
+      const res = await artistApi.list(q);
+      state.catalogItems = res.items || [];
+      $('#catalogTableWrap').innerHTML = renderTable(
+        ['ID', '主名称', '本地化名称', '排序名称', '国家', '关联专辑数', '操作'],
+        state.catalogItems.map(ar => [
+          ar.artist_id,
+          `<strong>${esc(ar.primary_name)}</strong>`,
+          esc(ar.local_name || '—'),
+          esc(ar.sort_name || '—'),
+          esc(ar.country || '—'),
+          ar.album_count,
+          `<div class="row-actions">
+            <button class="secondary small-btn" data-cat-edit="${ar.artist_id}">编辑</button>
+            <button class="secondary small-btn danger-outline" data-cat-del="${ar.artist_id}">删除</button>
+          </div>`
+        ])
+      );
+      bindCatalogCrudButtons('artist');
+    } else if (tab === 'labels') {
+      const res = await labelApi.list(q);
+      state.catalogItems = res.items || [];
+      $('#catalogTableWrap').innerHTML = renderTable(
+        ['ID', '唱片公司名称', '国家', '官网', '关联专辑数', '操作'],
+        state.catalogItems.map(lb => [
+          lb.label_id,
+          `<strong>${esc(lb.name)}</strong>`,
+          esc(lb.country || '—'),
+          lb.website ? `<a href="${esc(lb.website)}" target="_blank" rel="noreferrer">${esc(lb.website)}</a>` : '—',
+          lb.album_count,
+          `<div class="row-actions">
+            <button class="secondary small-btn" data-cat-edit="${lb.label_id}">编辑</button>
+            <button class="secondary small-btn danger-outline" data-cat-del="${lb.label_id}">删除</button>
+          </div>`
+        ])
+      );
+      bindCatalogCrudButtons('label');
+    } else if (tab === 'songs') {
+      const res = await songApi.list(q);
+      state.catalogItems = res.items || [];
+      $('#catalogTableWrap').innerHTML = renderTable(
+        ['ID', '歌曲标题', '作曲署名', '作词署名', '语言', '收录次数', '操作'],
+        state.catalogItems.map(s => [
+          s.song_id,
+          `<strong>${esc(s.title)}</strong>`,
+          esc(s.composer || '—'),
+          esc(s.lyricist || '—'),
+          esc(s.language || '—'),
+          s.appearance_count,
+          `<div class="row-actions">
+            <button class="secondary small-btn" data-cat-edit="${s.song_id}">编辑</button>
+            <button class="secondary small-btn danger-outline" data-cat-del="${s.song_id}">删除</button>
+          </div>`
+        ])
+      );
+      bindCatalogCrudButtons('song');
+    }
+  } catch (error) {
+    $('#catalogTableWrap').innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
   }
-  $('#statusInput').value = state.editing.status;
-  $('#ratingInput').value = state.editing.rating ?? 0;
-  $('#ratingInput').dataset.unrated = state.editing.rating === null ? 'true' : 'false';
-  updateDetailRating();
-  $('#categoryInput').value = state.editing.category;
-  $('#noteInput').value = state.editing.note;
-  $('#removeBtn').hidden = !record;
-  $('#recordError').hidden = true;
-  $('#albumDialog').showModal();
 }
 
-$('#recordForm').addEventListener('submit', event => {
-  event.preventDefault();
-  const draft = state.editing;
-  const record = { ...draft, status: $('#statusInput').value, rating: $('#ratingInput').dataset.unrated === 'true' ? null : Number($('#ratingInput').value),
-    note: $('#noteInput').value, category: $('#categoryInput').value.trim(), updatedAt: new Date().toISOString() };
-  try { store.put(record); $('#albumDialog').close(); render(); toast('聆听记录已保存'); }
-  catch (error) { $('#recordError').textContent = error.message; $('#recordError').hidden = false; }
-});
+function renderTable(headers, rows) {
+  if (!rows.length) return '<div class="empty"><p>当前条件下暂无数据记录。</p></div>';
+  return `<table class="data-table">
+    <thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table>`;
+}
 
-$('#removeBtn').addEventListener('click', () => {
+function bindCatalogCrudButtons(kind) {
+  const idKey = { artist: 'artist_id', label: 'label_id', song: 'song_id' }[kind];
+  $('#catalogTableWrap').querySelectorAll('[data-cat-edit]').forEach(btn =>
+    btn.addEventListener('click', () => {
+      const item = state.catalogItems.find(x => x[idKey] === Number(btn.dataset.catEdit));
+      if (item) openEntityModal(kind, item);
+    })
+  );
+  $('#catalogTableWrap').querySelectorAll('[data-cat-del]').forEach(btn =>
+    btn.addEventListener('click', () => deleteCatalogEntity(kind, Number(btn.dataset.catDel)))
+  );
+}
+
+async function deleteCatalogEntity(kind, id) {
+  if (!state.user) { openAuthModal(); toast('请先登录后再删除资料'); return; }
+  const labelMap = { album: '专辑', artist: '艺人', label: '唱片公司', song: '歌曲作品' };
+  if (!confirm(`确认删除该${labelMap[kind]}（ID=${id}）？\n若仍被外键引用，MySQL RESTRICT 约束将自动拦截删除。`)) return;
   try {
-    const now = new Date().toISOString();
-    store.put({ ...state.editing, updatedAt: now, deletedAt: now });
-    $('#albumDialog').close();
-    render();
-    toast('已移出唱片墙，可从搜索结果重新加入');
-  } catch (error) { $('#recordError').textContent = error.message; $('#recordError').hidden = false; }
-});
+    if (kind === 'album') await albumApi.remove(id);
+    else if (kind === 'artist') await artistApi.remove(id);
+    else if (kind === 'label') await labelApi.remove(id);
+    else if (kind === 'song') await songApi.remove(id);
+    toast(`已删除${labelMap[kind]} #${id}`);
+    renderCatalogView();
+  } catch (error) {
+    toast(error.message);
+  }
+}
 
-$('#ratingInput').addEventListener('input', () => {
-  $('#ratingInput').dataset.unrated = 'false';
-  updateDetailRating();
-});
-$('#clearRatingBtn').addEventListener('click', () => {
-  $('#ratingInput').dataset.unrated = 'true';
-  updateDetailRating();
-});
+// ============================================================================
+// 排行与触发器审计日志视图
+// ============================================================================
 
-$$('[data-close]').forEach(button => {
-  button.type = 'button';
-  button.addEventListener('click', () => $('#' + button.dataset.close).close());
-});
-$$('dialog').forEach(dialog => dialog.addEventListener('click', event => {
-  if (event.target !== dialog) return;
-  const rect = dialog.getBoundingClientRect();
-  if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
-}));
-attachCoverFallback($('#albumDialog'));
-$$('[data-view]').forEach(button => button.addEventListener('click', () => setView(button.dataset.view)));
-$('#brandHome').addEventListener('click', event => { event.preventDefault(); setView('home'); });
-$('#discoverBtn').addEventListener('click', () => setView('discover'));
-$$('[data-status]').forEach(button => button.addEventListener('click', () => {
-  state.status = button.dataset.status;
-  renderLibrary();
-}));
-$('#sortSelect').addEventListener('change', event => { state.sort = event.target.value; renderLibrary(); });
-$('#artistFilter').addEventListener('change', event => { state.artist = event.target.value; renderLibrary(); });
-$('#genreFilter').addEventListener('change', event => { state.genre = event.target.value; renderLibrary(); });
-$('#ratingFilter').addEventListener('change', event => { state.minRating = event.target.value; renderLibrary(); });
-$('#rankingMetric').addEventListener('change', event => { state.rankingMetric = event.target.value; renderRankings(); });
-['#filterMinRating', '#filterMaxRating'].forEach(selector => {
-  const input = $(selector);
-  input.addEventListener('pointerdown', event => {
-    activeRangeControl = event.currentTarget;
-    updatePanelRangeLayers();
+function renderRatingChart(buckets) {
+  const root = $('#ratingChart');
+  if (!root) return;
+  const max = Math.max(1, ...buckets.map(b => b.count));
+  const width = 680, height = 190;
+  const pad = { top: 18, right: 18, bottom: 38, left: 28 };
+  const plotWidth = width - pad.left - pad.right;
+  const plotHeight = height - pad.top - pad.bottom;
+  const x = idx => pad.left + (buckets.length === 1 ? plotWidth / 2 : (idx * plotWidth) / (buckets.length - 1));
+  const y = count => pad.top + plotHeight - (count / max) * plotHeight;
+  const points = buckets.map((b, i) => [x(i), y(b.count)]);
+  const line = points.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)} ${py.toFixed(1)}`).join(' ');
+  const area = `${line} L ${x(buckets.length - 1).toFixed(1)} ${pad.top + plotHeight} L ${x(0).toFixed(1)} ${pad.top + plotHeight} Z`;
+  const grid = [0, 0.5, 1].map(r => {
+    const ly = pad.top + plotHeight * r;
+    const v = Math.round(max * (1 - r));
+    return `<line x1="${pad.left}" x2="${width - pad.right}" y1="${ly.toFixed(1)}" y2="${ly.toFixed(1)}" class="chart-grid"/><text x="${pad.left - 8}" y="${(ly + 3).toFixed(1)}" class="chart-y-label" text-anchor="end">${v}</text>`;
+  }).join('');
+  const dots = points.map(([px, py], i) => `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="4" class="chart-dot"><title>${buckets[i].label}：${buckets[i].count} 张</title></circle>`).join('');
+  const labels = buckets.map((b, i) => `<text x="${x(i).toFixed(1)}" y="${height - 12}" class="chart-x-label" text-anchor="middle">${b.label}</text>`).join('');
+  const total = buckets.reduce((sum, b) => sum + b.count, 0);
+  root.innerHTML = `<div class="chart-head"><div><strong>评分分布（SQL 实时聚合）</strong><span>${total} 张已评分</span></div><span class="chart-legend"><i></i>我的评分</span></div>` +
+    `<svg class="rating-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="评分分布曲线图">${grid}<path d="${area}" class="chart-area"></path><path d="${line}" class="chart-line"></path>${dots}${labels}</svg>`;
+}
+
+function renderRankingRows(items, metric) {
+  const sorted = [...items].sort((a, b) => {
+    const av = metric === 'average' ? (a.average ?? -1) : Number(a[metric] || 0);
+    const bv = metric === 'average' ? (b.average ?? -1) : Number(b[metric] || 0);
+    return bv - av || String(a.name).localeCompare(String(b.name), 'zh-CN');
   });
-  input.addEventListener('focus', event => {
-    activeRangeControl = event.currentTarget;
-    updatePanelRangeLayers();
-  });
-  const release = () => {
-    activeRangeControl = null;
-    updatePanelRangeLayers();
+  if (!sorted.length) return '<div class="empty"><p>暂无足够收藏数据进行排行统计。</p></div>';
+  return sorted.slice(0, 20).map((item, idx) => {
+    const primary = metric === 'average'
+      ? (item.average === null || item.average === undefined ? '—' : Number(item.average).toFixed(1))
+      : item[metric];
+    const suffix = metric === 'average' ? '/ 10 均分' : metric === 'albums' ? '张收藏' : '张已听';
+    return `<div class="ranking-row">
+      <span class="ranking-position">${String(idx + 1).padStart(2, '0')}</span>
+      <div class="ranking-name"><strong>${esc(item.name)}</strong><span>${item.albums} 张收藏 · ${item.listened} 张已听 · ${item.rated} 张已评</span></div>
+      <div class="ranking-score"><b>${primary}</b><span>${suffix}</span></div>
+    </div>`;
+  }).join('');
+}
+
+async function renderRankingsView() {
+  if (!state.user) {
+    $('#loginGate').hidden = false;
+    $('#rankingsSection').hidden = true;
+    return;
+  }
+  $('#loginGate').hidden = true;
+  $('#rankingsSection').hidden = false;
+
+  const [stats, histRes] = await Promise.all([refreshStats(), collectionApi.history(40)]);
+  if (!stats) return;
+
+  $('#rankingMetric').value = state.rankingMetric;
+  $('#rankingCount').textContent = `${stats.artistRankings.length} 位艺人`;
+  $('#labelRankingCount').textContent = `${stats.labelRankings.length} 家厂牌`;
+  $('#listRankingCount').textContent = `${stats.listRankings.length} 个清单`;
+  renderRatingChart(stats.ratingDistribution);
+  $('#artistRanking').innerHTML = renderRankingRows(stats.artistRankings, state.rankingMetric);
+  $('#labelRanking').innerHTML = renderRankingRows(stats.labelRankings, 'albums');
+  $('#listRanking').innerHTML = stats.listRankings.length
+    ? stats.listRankings.map((l, idx) => `
+      <div class="ranking-row">
+        <span class="ranking-position">${String(idx + 1).padStart(2, '0')}</span>
+        <div class="ranking-name"><strong>${esc(l.name)}</strong><span>共 ${l.item_count} 张专辑 · 其中 ${l.collected_count} 张已收藏 · ${l.rated_count} 张已评分</span></div>
+        <div class="ranking-score"><b>${l.average_rating !== null ? Number(l.average_rating).toFixed(1) : '—'}</b><span>/ 10 均分</span></div>
+      </div>`).join('')
+    : '<div class="empty"><p>创建专题清单后，这里会展示清单维度统计。</p></div>';
+
+  const history = histRes.items || [];
+  state.history = history;
+  $('#historyCount').textContent = `${history.length} 条记录`;
+  $('#historyTableWrap').innerHTML = renderTable(
+    ['审计 ID', '时间', '操作类型', '专辑', '变更前快照 (old_data)', '变更后快照 (new_data)'],
+    history.map(h => [
+      `#${h.history_id}`,
+      esc(h.changed_at),
+      `<span class="op-badge op-${esc(h.operation)}">${esc(h.operation)}</span>`,
+      esc(h.album_title ? `${h.album_title} (#${h.album_id})` : `专辑 #${h.album_id}`),
+      `<div class="json-diff">${esc(h.old_data ? JSON.stringify(h.old_data) : '—')}</div>`,
+      `<div class="json-diff">${esc(h.new_data ? JSON.stringify(h.new_data) : '—')}</div>`
+    ])
+  );
+}
+
+// ============================================================================
+// 范围筛选视图 & 动态唱片墙展示
+// ============================================================================
+
+function updatePanelRangeSummary() {
+  const min = Number(state.panelFilters.minRating);
+  const max = Number(state.panelFilters.maxRating);
+  $('#filterRatingSummary').textContent =
+    min === 0 && max === 10 ? '全部评分' : min === max ? `${min.toFixed(1)} 分` : `${min.toFixed(1)}–${max.toFixed(1)} 分`;
+  $('.dual-range')?.style.setProperty('--range-left', `${Math.max(0, Math.min(100, min * 10))}%`);
+  $('.dual-range')?.style.setProperty('--range-right', `${Math.max(min * 10, Math.min(100, max * 10))}%`);
+  const minInput = $('#filterMinRating');
+  const maxInput = $('#filterMaxRating');
+  if (minInput && maxInput) {
+    let minZ = 1, maxZ = 2;
+    if (min === max && max >= 10) { minZ = 3; maxZ = 2; }
+    else if (min === max && min <= 0) { minZ = 1; maxZ = 3; }
+    if (activeRangeControl === minInput) minZ = 4;
+    if (activeRangeControl === maxInput) maxZ = 4;
+    minInput.style.zIndex = String(minZ);
+    maxInput.style.zIndex = String(maxZ);
+  }
+}
+
+async function renderFilterPanelView() {
+  if (!state.user) {
+    $('#loginGate').hidden = false;
+    $('#filterSection').hidden = true;
+    return;
+  }
+  $('#loginGate').hidden = true;
+  $('#filterSection').hidden = false;
+  await refreshStats();
+
+  $('#panelStatusFilter').value = state.panelFilters.status;
+  $('#panelYearFrom').value = state.panelFilters.yearFrom;
+  $('#panelYearTo').value = state.panelFilters.yearTo;
+  $('#panelQueryFilter').value = state.panelFilters.q;
+  $('#filterMinRating').value = state.panelFilters.minRating;
+  $('#filterMaxRating').value = state.panelFilters.maxRating;
+  $('#filterIncludeUnrated').checked = state.panelFilters.includeUnrated;
+  updatePanelRangeSummary();
+
+  try {
+    const res = await collectionApi.list({
+      ...state.panelFilters,
+      sort: 'rating'
+    });
+    const items = res.items || [];
+    $('#filterResultCount').textContent = `${items.length} 张`;
+    $('#filterGrid').innerHTML = items.length
+      ? items.map(item => dbAlbumCard(item)).join('')
+      : '<div class="empty"><h2>没有符合范围的唱片</h2><p>调整评分滑块或勾选“包含未评分唱片”。</p></div>';
+    bindGrid($('#filterGrid'));
+  } catch (error) {
+    $('#filterGrid').innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
+  }
+}
+
+async function renderWallDisplayView() {
+  if (!state.user) {
+    $('#loginGate').hidden = false;
+    $('#wallDisplay').hidden = true;
+    return;
+  }
+  $('#loginGate').hidden = true;
+  $('#wallDisplay').hidden = false;
+  await refreshStats();
+
+  const f = state.displayFilters;
+  $('#wallStatusFilter').value = f.status;
+  $('#wallRatingFilter').value = f.minRating;
+  $('#wallYearFrom').value = f.yearFrom;
+  $('#wallYearTo').value = f.yearTo;
+  $('#wallQueryFilter').value = f.q;
+
+  try {
+    const res = await collectionApi.list(f);
+    const items = res.items || [];
+    const totalAll = state.stats?.summary?.total ?? items.length;
+    displayWall.setAlbums(items);
+    $('#wallCount').textContent = `展示 ${items.length} / ${totalAll} 张收藏`;
+    $('#wallFilterSummary').textContent = f.minRating !== ''
+      ? `MySQL 原生 SQL 筛选：评分 ≥ ${Number(f.minRating).toFixed(1)}（自动排除未评分唱片）`
+      : '筛选结果来自 MySQL 原生 SQL 查询，并实时应用于全屏展示与 PNG 导出';
+    $('#wallEmpty').hidden = items.length > 0;
+    $('#displayCanvas').hidden = !items.length;
+    $('#exportWallBtn').disabled = !items.length;
+    $('#pauseWallBtn').disabled = !items.length;
+    $('#pauseWallBtn').textContent = displayWall.paused ? '继续滚动' : '暂停滚动';
+    displayWall.show(items.length > 0);
+  } catch (error) {
+    toast('墙面数据加载失败：' + error.message);
+  }
+}
+
+// ============================================================================
+// Album Detail & Metadata Management Modal
+// ============================================================================
+
+function syncDetailRatingUI() {
+  const status = $('#statusInput').value;
+  const input = $('#ratingInput');
+  const output = $('#ratingPreview');
+  const isWish = status === 'wish';
+  $('#wishRatingHint').hidden = !isWish;
+  input.disabled = isWish;
+  if (isWish) {
+    input.dataset.unrated = 'true';
+    input.value = '0';
+  }
+  const unrated = isWish || input.dataset.unrated === 'true';
+  output.textContent = unrated ? '未评分' : Number(input.value).toFixed(1);
+  input.style.setProperty('--rating-progress', `${unrated ? 0 : Number(input.value) * 10}%`);
+  $('#clearRatingBtn').hidden = unrated || isWish;
+}
+
+function setDetailModalTab(tab) {
+  $$('[data-detail-tab]').forEach(b => b.classList.toggle('active', b.dataset.detailTab === tab));
+  $('#detailTabCollection').hidden = tab !== 'collection';
+  $('#detailTabManage').hidden = tab !== 'manage';
+}
+
+async function openAlbumModal(albumId, initialTab = 'collection') {
+  try {
+    const [detailRes, listsRes, songsRes] = await Promise.all([
+      albumApi.get(albumId),
+      state.user ? listApi.list() : Promise.resolve({ items: [] }),
+      songApi.list()
+    ]);
+    const album = detailRes.album;
+    state.editingDetail = album;
+    state.lists = listsRes.items || [];
+    state.allSongs = songsRes.items || [];
+
+    // Header
+    $('#albumHeading').textContent = album.title;
+    $('#detailArtist').textContent = album.artists.length
+      ? album.artists.map(a => `${a.primary_name}（${a.role}）`).join(' / ')
+      : '未知艺人';
+    $('#detailMeta').textContent = [
+      `专辑 #${album.album_id}`,
+      album.first_release_year || '年份未知',
+      album.album_type,
+      album.external_source || 'local'
+    ].join(' · ');
+    $('#detailLabels').innerHTML = album.labels.length
+      ? album.labels.map(l => `<span class="badge-pill">${esc(l.name)} · ${esc(l.label_role)}</span>`).join('')
+      : '<span class="badge-pill subtle">唱片公司待补充</span>';
+    $('#detailDescription').textContent = album.description || '';
+    setCoverImage($('#detailCover'), coverUrl(album));
+
+    if (album.external_source === 'musicbrainz' && album.external_id) {
+      $('#sourceLink').hidden = false;
+      $('#sourceLink').textContent = '在 MusicBrainz 查看 ↗';
+      $('#sourceLink').href = `https://musicbrainz.org/release-group/${album.external_id}`;
+    } else if (album.external_source === 'apple' && album.external_id) {
+      const m = /^apple-(TW|HK|US|GB)-(\d{1,20})$/.exec(album.external_id);
+      $('#sourceLink').hidden = !m;
+      if (m) {
+        $('#sourceLink').textContent = '在 Apple Music 查看 ↗';
+        $('#sourceLink').href = `https://music.apple.com/${m[1].toLowerCase()}/album/${m[2]}`;
+      }
+    } else {
+      $('#sourceLink').hidden = true;
+    }
+
+    // Tab 1: Collection Form
+    const col = album.collection;
+    $('#statusInput').value = col?.status || 'wish';
+    $('#ratingInput').value = col?.rating ?? 8;
+    $('#ratingInput').dataset.unrated = col?.rating === null || col?.rating === undefined ? 'true' : 'false';
+    syncDetailRatingUI();
+    $('#noteInput').value = col?.review || '';
+    $('#listenedAtHint').textContent = col?.listened_at
+      ? `标记听过时间：${col.listened_at} · 最近更新：${col.updated_at}`
+      : (col ? `加入收藏时间：${col.added_at}` : '尚未加入你的个人收藏');
+    $('#removeBtn').hidden = !col;
+    $('#recordError').hidden = true;
+    $('#saveCollectionBtn').textContent = state.user ? '保存收藏记录' : '请先登录后收藏';
+
+    // Tab 1: Album Lists assignment
+    $('#detailListAssignBlock').hidden = !state.user;
+    if (state.user) {
+      $('#detailCurrentLists').innerHTML = album.lists.length
+        ? album.lists.map(l => `<span class="badge-pill">${esc(l.name)} (#${l.display_order})</span>`).join('')
+        : '<span class="badge-pill subtle">暂未加入任何专题清单</span>';
+      const inListIds = new Set(album.lists.map(l => l.list_id));
+      const availableLists = state.lists.filter(l => !inListIds.has(l.list_id));
+      $('#detailListSelect').innerHTML = availableLists.length
+        ? availableLists.map(l => `<option value="${l.list_id}">${esc(l.name)}</option>`).join('')
+        : '<option value="">无更多可加入的清单</option>';
+    }
+
+    // Tab 1: Tracklist preview
+    $('#detailDurationText').textContent = album.total_duration_sec > 0
+      ? `共 ${album.tracks.length} 首 · 总时长 ${formatDuration(album.total_duration_sec)}`
+      : `共 ${album.tracks.length} 首`;
+    $('#detailTracksTable').innerHTML = album.tracks.length
+      ? renderTable(
+          ['碟-曲', '歌曲标题', '作曲 / 作词', '语言', '时长'],
+          album.tracks.map(t => [
+            `${t.disc_no}-${String(t.track_no).padStart(2, '0')}`,
+            `<strong>${esc(t.title)}</strong>`,
+            esc([t.composer, t.lyricist].filter(Boolean).join(' / ') || '—'),
+            esc(t.language || '—'),
+            formatDuration(t.duration_sec)
+          ])
+        )
+      : '<p class="muted-text">暂未录入曲目，可切换到“专辑 / 艺人 / 厂牌 / 曲目维护”标签页添加曲目。</p>';
+
+    // Tab 2: Management forms
+    $('#editAlbumTitle').value = album.title;
+    $('#editAlbumType').value = album.album_type;
+    $('#editAlbumYear').value = album.first_release_year ?? '';
+    $('#editAlbumCover').value = album.cover_url || '';
+    $('#editAlbumDesc').value = album.description || '';
+
+    $('#manageArtistsList').innerHTML = album.artists.length
+      ? album.artists.map(a => `<span class="badge-pill">${esc(a.primary_name)} (${esc(a.role)}) <button type="button" data-unlink-artist="${a.artist_id}" data-unlink-role="${esc(a.role)}" title="解除关联">×</button></span>`).join('')
+      : '<span class="muted-text">暂无关联艺人</span>';
+    $('#manageArtistsList').querySelectorAll('[data-unlink-artist]').forEach(btn =>
+      btn.addEventListener('click', async () => {
+        try {
+          await albumApi.removeArtist(album.album_id, Number(btn.dataset.unlinkArtist), btn.dataset.unlinkRole);
+          toast('已移除艺人参与关系');
+          await openAlbumModal(album.album_id, 'manage');
+          renderCurrentView();
+        } catch (error) { toast(error.message); }
+      })
+    );
+
+    $('#manageLabelsList').innerHTML = album.labels.length
+      ? album.labels.map(l => `<span class="badge-pill">${esc(l.name)} (${esc(l.label_role)}) <button type="button" data-unlink-label="${l.label_id}" data-unlink-role="${esc(l.label_role)}" title="解除关联">×</button></span>`).join('')
+      : '<span class="muted-text">暂无关联唱片公司</span>';
+    $('#manageLabelsList').querySelectorAll('[data-unlink-label]').forEach(btn =>
+      btn.addEventListener('click', async () => {
+        try {
+          await albumApi.removeLabel(album.album_id, Number(btn.dataset.unlinkLabel), btn.dataset.unlinkRole);
+          toast('已移除唱片公司关联');
+          await openAlbumModal(album.album_id, 'manage');
+          renderCurrentView();
+        } catch (error) { toast(error.message); }
+      })
+    );
+
+    $('#manageTracksList').innerHTML = album.tracks.length
+      ? renderTable(
+          ['碟-曲', '歌曲', '时长', '操作'],
+          album.tracks.map(t => [
+            `${t.disc_no}-${t.track_no}`,
+            `${esc(t.title)} <span class="muted-text">(#${t.song_id})</span>`,
+            formatDuration(t.duration_sec),
+            `<button type="button" class="secondary small-btn danger-outline" data-del-track-disc="${t.disc_no}" data-del-track-no="${t.track_no}">移除</button>`
+          ])
+        )
+      : '<p class="muted-text">暂无曲目</p>';
+    $('#manageTracksList').querySelectorAll('[data-del-track-disc]').forEach(btn =>
+      btn.addEventListener('click', async () => {
+        try {
+          await albumApi.removeTrack(album.album_id, Number(btn.dataset.delTrackDisc), Number(btn.dataset.delTrackNo));
+          toast('已移除该曲目位置');
+          await openAlbumModal(album.album_id, 'manage');
+          renderCurrentView();
+        } catch (error) { toast(error.message); }
+      })
+    );
+
+    const nextTrackNo = album.tracks.length ? Math.max(...album.tracks.map(t => t.track_no)) + 1 : 1;
+    $('#trackDiscInput').value = '1';
+    $('#trackNoInput').value = String(nextTrackNo);
+    $('#trackTitleInput').value = '';
+    $('#trackDurationInput').value = '';
+    $('#trackComposerInput').value = '';
+    $('#trackLyricistInput').value = '';
+    $('#trackExistingSongSelect').innerHTML =
+      '<option value="">— 新建歌曲作品（或选已有作品复用） —</option>' +
+      state.allSongs.map(s => `<option value="${s.song_id}">#${s.song_id} ${esc(s.title)}${s.composer ? ` (${esc(s.composer)})` : ''}</option>`).join('');
+
+    setDetailModalTab(initialTab);
+    if (!$('#albumDialog').open) $('#albumDialog').showModal();
+  } catch (error) {
+    toast('加载专辑详情失败：' + error.message);
+  }
+}
+
+// ============================================================================
+// Generic Entity Create/Edit Modal (Album / Artist / Label / Song / List)
+// ============================================================================
+
+function openEntityModal(kind, existing = null) {
+  if (!state.user) { openAuthModal(); toast('请先登录后再新增或编辑资料'); return; }
+  state.entityModal = { kind, existing };
+  $('#entityFormError').hidden = true;
+
+  const titles = {
+    album: '手动录入本地逻辑专辑（事务创建）',
+    artist: existing ? '编辑艺人资料（E2 artist）' : '新增艺人（E2 artist）',
+    label: existing ? '编辑唱片公司（E4 record_label）' : '新增唱片公司（E4 record_label）',
+    song: existing ? '编辑歌曲作品（E5 song）' : '新增歌曲作品（E5 song）',
+    list: existing ? '编辑专题清单（E6 album_list）' : '新建专题清单（E6 album_list）'
   };
-  input.addEventListener('pointerup', release);
-  input.addEventListener('pointercancel', release);
-  input.addEventListener('blur', release);
-});
-$('#filterMinRating').addEventListener('input', event => {
-  const value = Number(event.target.value);
-  state.panelFilters.minRating = String(Math.min(value, Number(state.panelFilters.maxRating)));
-  updatePanelRangeSummary(); renderPanelResults();
-});
-$('#filterMaxRating').addEventListener('input', event => {
-  const value = Number(event.target.value);
-  state.panelFilters.maxRating = String(Math.max(value, Number(state.panelFilters.minRating)));
-  updatePanelRangeSummary(); renderPanelResults();
-});
-$('#filterIncludeUnrated').addEventListener('change', event => { state.panelFilters.includeUnrated = event.target.checked; renderFilterPanel(); });
-$('#panelStatusFilter').addEventListener('change', event => { state.panelFilters.status = event.target.value; renderFilterPanel(); });
-$('#panelArtistFilter').addEventListener('change', event => { state.panelFilters.artist = event.target.value; renderFilterPanel(); });
-$('#panelGenreFilter').addEventListener('change', event => { state.panelFilters.genre = event.target.value; renderFilterPanel(); });
-$('#panelQueryFilter').addEventListener('input', event => { state.panelFilters.query = event.target.value; renderFilterPanel(); });
-$('#resetPanelFiltersBtn').addEventListener('click', () => {
-  state.panelFilters = { status: 'all', artist: '', genre: '', minRating: '0', maxRating: '10', includeUnrated: true, query: '' };
-  renderFilterPanel();
-});
-$('#showFilteredWallBtn').addEventListener('click', () => {
-  state.displayFilters = { status: state.status, artist: state.artist, genre: state.genre, minRating: state.minRating, query: state.query };
-  setView('display');
-});
-for (const [selector, key] of [['#wallStatusFilter','status'], ['#wallArtistFilter','artist'], ['#wallGenreFilter','genre'], ['#wallRatingFilter','minRating']]) {
-  $(selector).addEventListener('change', event => { state.displayFilters[key] = event.target.value; renderWallDisplay(); });
-}
-$('#wallQueryFilter').addEventListener('input', event => { state.displayFilters.query = event.target.value; renderWallDisplay(); });
-$('#resetWallFiltersBtn').addEventListener('click', () => {
-  state.displayFilters = { status: 'all', artist: '', genre: '', minRating: '', query: '' };
-  renderWallDisplay();
-});
-const ratingOptions = '<option value="">全部评分</option>' + Array.from({length:21},(_,i)=>i*.5).reverse().map(value=>'<option value="'+value+'">≥ '+value.toFixed(1)+' 分</option>').join('');
-$('#ratingFilter').innerHTML = $('#wallRatingFilter').innerHTML = ratingOptions;
-$('#searchForm').addEventListener('submit', event => { event.preventDefault(); if (state.view === 'discover') search(); });
-$('#searchInput').addEventListener('input', event => {
-  if (state.view !== 'discover') { state.query = event.target.value; renderLibrary(); }
-  else {
-    cancelSearch(); state.search = { ...state.search, phase: 'idle', items: [], total: 0, nextOffset: 0 }; renderDiscovery();
-    if (!event.isComposing && event.target.value.trim().length >= 2) search.timer = setTimeout(() => search(), 600);
+  $('#entityDialogTitle').textContent = titles[kind];
+
+  let html = '';
+  if (kind === 'album') {
+    html = `
+      <label>专辑标题 *<input name="title" required maxlength="300" placeholder="如：城市的清晨"></label>
+      <label>专辑类型 *
+        <select name="album_type">
+          <option value="album">album（录音室专辑）</option>
+          <option value="ep">ep（迷你专辑）</option>
+          <option value="single">single（单曲）</option>
+          <option value="compilation">compilation（精选/合辑）</option>
+          <option value="other">other（其他）</option>
+        </select>
+      </label>
+      <label>首发年份（1000–2100）<input name="first_release_year" type="number" min="1000" max="2100" placeholder="2026"></label>
+      <label>主要艺人名称（可选，自动复用或新建）<input name="artist_name" maxlength="200" placeholder="如：纸飞机乐队"></label>
+      <label>发行唱片公司（可选，自动复用或新建）<input name="label_name" maxlength="200" placeholder="如：晴天唱片"></label>
+      <label>封面 URL（可选）<input name="cover_url" type="url" placeholder="https://..."></label>
+      <label>专辑简介<textarea name="description" class="note" rows="2"></textarea></label>
+      <label>同时加入个人收藏
+        <select name="collect_status">
+          <option value="">暂不加入收藏（仅入共享曲库）</option>
+          <option value="wish">加入想听（wish）</option>
+          <option value="listened">加入听过（listened）</option>
+        </select>
+      </label>`;
+  } else if (kind === 'artist') {
+    html = `
+      <label>主名称 *<input name="primary_name" required maxlength="200" value="${esc(existing?.primary_name || '')}"></label>
+      <label>本地化名称<input name="local_name" maxlength="200" value="${esc(existing?.local_name || '')}"></label>
+      <label>排序名称<input name="sort_name" maxlength="200" value="${esc(existing?.sort_name || '')}"></label>
+      <label>国家/地区（2位字母，如 CN/US/JP/GB）<input name="country" maxlength="2" value="${esc(existing?.country || '')}"></label>`;
+  } else if (kind === 'label') {
+    html = `
+      <label>唱片公司名称 *<input name="name" required maxlength="200" value="${esc(existing?.name || '')}"></label>
+      <label>国家/地区（2位字母）<input name="country" maxlength="2" value="${esc(existing?.country || '')}"></label>
+      <label>官方网站<input name="website" type="url" value="${esc(existing?.website || '')}" placeholder="https://..."></label>`;
+  } else if (kind === 'song') {
+    html = `
+      <label>歌曲标题 *<input name="title" required maxlength="300" value="${esc(existing?.title || '')}"></label>
+      <label>作曲署名<input name="composer" maxlength="500" value="${esc(existing?.composer || '')}"></label>
+      <label>作词署名<input name="lyricist" maxlength="500" value="${esc(existing?.lyricist || '')}"></label>
+      <label>语言（如 zh / en / ja / instrumental）<input name="language" maxlength="32" value="${esc(existing?.language || '')}"></label>`;
+  } else if (kind === 'list') {
+    html = `
+      <label>专题清单名称 *<input name="name" required maxlength="100" value="${esc(existing?.name || '')}" placeholder="如：深夜通勤、年度精选"></label>
+      <label>清单说明<textarea name="description" class="note" rows="3">${esc(existing?.description || '')}</textarea></label>`;
   }
-});
-$('#searchInput').addEventListener('compositionend', () => { clearTimeout(search.timer); if (state.view === 'discover' && $('#searchInput').value.trim().length >= 2) search.timer = setTimeout(() => search(), 600); });
-$('#searchField').addEventListener('change', () => { if ($('#searchInput').value.trim().length >= 2) search(); });
-$('#searchKind').addEventListener('change', () => { if ($('#searchInput').value.trim().length >= 2) search(); });
-$('#loadMoreBtn').addEventListener('click', () => search(true));
-$('#pauseWallBtn').addEventListener('click', () => {
-  const paused = displayWall.togglePause();
-  $('#pauseWallBtn').textContent = paused ? '继续滚动' : '暂停滚动';
-});
-$('#exportWallBtn').addEventListener('click', exportWallScreenshot);
-$('#backToLibraryBtn').addEventListener('click', async () => {
-  if (document.fullscreenElement) await document.exitFullscreen();
-  setView('wall');
-});
-$('#welcomeEnterBtn').addEventListener('click', () => setView(active().length ? 'wall' : 'discover'));
-$('#welcomeDisplayBtn').addEventListener('click', () => setView('display'));
-$('#fullscreenWallBtn').addEventListener('click', async () => {
-  try {
-    if (document.fullscreenElement) await document.exitFullscreen(); else await $('#wallDisplay').requestFullscreen();
-  } catch { toast('当前窗口不支持全屏'); }
-});
-document.addEventListener('fullscreenchange', () => {
-  const pure = document.fullscreenElement === $('#wallDisplay');
-  document.body.classList.toggle('wall-pure-mode', pure);
-  const button = $('#fullscreenWallBtn');
-  if (button) {
-    button.textContent = pure ? '退出全屏' : '全屏展示';
-    button.setAttribute('aria-label', pure ? '退出全屏' : '全屏展示');
+
+  $('#entityFormFields').innerHTML = html;
+  $('#entityDialog').showModal();
+}
+
+// ============================================================================
+// View Switching & Router
+// ============================================================================
+
+async function renderCurrentView() {
+  welcomeWall.show(false);
+  displayWall.show(false);
+  if (state.view === 'home') await renderWelcome();
+  else if (state.view === 'discover') await renderDiscover();
+  else if (state.view === 'display') await renderWallDisplayView();
+  else if (state.view === 'lists') await renderListsView();
+  else if (state.view === 'catalog') await renderCatalogView();
+  else if (state.view === 'rankings') await renderRankingsView();
+  else if (state.view === 'filters') await renderFilterPanelView();
+  else await renderLibrary();
+}
+
+async function setView(view) {
+  cancelSearch();
+  if (state.view === 'discover' && state.discoverMode === 'external') {
+    state.discoveryQuery = $('#searchInput').value;
   }
-  if (state.view === 'display' && !$('#wallDisplay').hidden) displayWall.show(true);
-});
-$('#displayCanvas').addEventListener('click', event => {
-  const rect = event.currentTarget.getBoundingClientRect();
-  const album = displayWall.albumAt(event.clientX-rect.left,event.clientY-rect.top);
-  if (album) openAlbum(album.id);
-});
+  state.view = view;
 
-$('#settingsBtn').addEventListener('click', async () => {
-  $('#settingsDialog').showModal();
-  const status = store.diskStatus;
-  $('#storageStatus').textContent = status?.path ? `磁盘主文件：${status.path} · 当前 ${active().length} 张` : `当前 ${active().length} 张 · 浏览器兼容存储`;
-  const cloud = cloudSync.status();
-  $('#supabaseUrl').value = cloudSync.config?.url || '';
-  $('#supabaseKey').value = cloudSync.config?.anonKey || '';
-  $('#supabaseStatus').textContent = cloud.connected ? `已连接 Supabase · 匿名用户 ${cloud.userId}` : cloud.configured ? '已保存配置，请连接后同步。' : '未配置云端数据库；本地收藏和 JSON 备份仍然可用。';
-  $('#syncCloudBtn').disabled = !cloud.connected;
-  $('#cloudStatus').textContent = desktopLibrary ? '桌面版会先保存到本机，再按你的选择镜像到同步文件夹。' : '当前浏览器模式使用 JSON 备份；配置 Supabase 后可上传到云端数据库。';
-});
+  const isCollectionView = ['wall', 'listened', 'wish'].includes(view);
+  if (isCollectionView) {
+    state.filters.status = view === 'wall' ? 'all' : view;
+  }
 
-$('#connectCloudBtn').addEventListener('click', async () => {
-  const button = $('#connectCloudBtn');
-  button.disabled = true; button.textContent = '连接中…';
-  try {
-    const result = await cloudSync.connect($('#supabaseUrl').value, $('#supabaseKey').value);
-    $('#supabaseStatus').textContent = '已连接 Supabase · 匿名用户 ' + result.userId;
-    $('#syncCloudBtn').disabled = false;
-    $('.profile-state').textContent = 'Supabase 已连接';
-    toast('云端数据库已连接');
-  } catch (error) { $('#supabaseStatus').textContent = error.message; toast('云端连接失败：' + error.message); }
-  finally { button.disabled = false; button.textContent = '连接云端'; }
-});
+  const meta = {
+    home: ['聆听空间', '连接公开音乐库与本地 MySQL 关系库。'],
+    wall: ['我的唱片墙', '所有收藏查询均通过 MySQL 8.4 原生 SQL 执行，支持多条件组合筛选。'],
+    discover: ['发现与导入', '从 MusicBrainz / Apple Music 检索并单事务导入本地关系库，或浏览共享本地曲库。'],
+    listened: ['听过的唱片', '已标记为 listened 的个人收藏，可设置 0–10 分评价。'],
+    wish: ['想听清单', '已标记为 wish 的个人收藏（遵循数据库约束：想听状态不可评分）。'],
+    lists: ['专题清单', 'E6 独立实体：支持空清单、包含本地未收藏专辑，以及通过存储过程原子重排顺序。'],
+    catalog: ['资料库管理', '完整原生 SQL 增删改查：管理共享逻辑专辑、艺人、唱片公司与歌曲作品。'],
+    rankings: ['排行与审计', 'CTE 去重统计艺人/厂牌/清单排行，并展示触发器自动写入的收藏变更审计快照。'],
+    filters: ['范围筛选', '使用 0–10 双滑块与多维组合条件实时检索你的 MySQL 收藏库。'],
+    display: ['墙面展示', '让收藏的唱片缓慢流动，支持暂停、全屏与 PNG 截图导出。']
+  }[view] || ['我的唱片墙', ''];
 
-$('#syncCloudBtn').addEventListener('click', async () => {
-  const button = $('#syncCloudBtn');
-  button.disabled = true; button.textContent = '同步中…';
-  try {
-    const result = await cloudSync.sync(store.records);
-    store.import({ version: 1, records: result.records });
-    await store.flush();
-    render();
-    $('#supabaseStatus').textContent = `已同步 ${result.count} 条记录 · ${new Date().toLocaleString()}`;
-    toast('本地与云端收藏已合并');
-  } catch (error) { $('#supabaseStatus').textContent = error.message; toast('云端同步失败：' + error.message); }
-  finally { button.disabled = false; button.textContent = '同步收藏'; }
-});
+  $('#pageTitle').textContent = meta[0];
+  $('#breadcrumb').textContent = meta[0];
+  $('#pageDescription').textContent = meta[1];
+  document.title = `${meta[0]} · Album Wall`;
 
-$('#snapshotBtn').addEventListener('click', async () => {
-  try {
-    await store.flush();
-    const result = await store.createBackup();
-    if (result?.file) toast('已创建收藏快照'); else toast('当前环境不支持磁盘快照，请导出 JSON');
-  } catch (error) { toast('快照创建失败：' + error.message); }
-});
-$('#chooseSyncBtn').addEventListener('click', async () => {
-  if (!desktopLibrary) { toast('请在桌面版中选择同步文件夹'); return; }
-  try {
-    await store.flush();
-    const result = await store.chooseSyncFolder();
-    if (!result?.canceled) { await store.flush(); render(); $('#cloudStatus').textContent = '已启用同步文件夹：' + (result.status?.syncFolder || '已选择'); toast('已合并并启用云同步文件夹'); }
-  } catch (error) { toast('同步文件夹设置失败：' + error.message); }
-});
+  const hideHero = view === 'home' || view === 'display';
+  $('#welcomeSection').hidden = view !== 'home';
+  $('#heroSection').hidden = hideHero;
+  $('#statsSection').hidden = hideHero || view === 'catalog';
+  $('#loginGate').hidden = true;
+  $('#wallDisplay').hidden = view !== 'display';
+  $('#listsSection').hidden = view !== 'lists';
+  $('#catalogSection').hidden = view !== 'catalog';
+  $('#rankingsSection').hidden = view !== 'rankings';
+  $('#filterSection').hidden = view !== 'filters';
+  $('#librarySection').hidden = !(isCollectionView || view === 'discover');
+  $('#discoverModeBar').hidden = view !== 'discover';
 
-$('#exportBtn').addEventListener('click', async () => {
-  try {
-    const blob = new Blob([store.error ? store.raw() : store.export()], { type: 'application/json' });
-    const saved = await download(blob, 'album-wall-' + new Date().toISOString().slice(0, 10) + (store.error ? '-recovery' : '') + '.json');
-    if (saved) toast('备份已导出');
-  } catch { toast('无法访问本地数据，请检查浏览器存储权限'); }
-});
-$('#importBtn').addEventListener('click', () => $('#importInput').click());
-$('#importInput').addEventListener('change', async event => {
-  const file = event.target.files[0];
-  if (!file) return;
-  try {
-    if (file.size > 5 * 1024 * 1024) throw new Error('备份文件不能超过 5 MB');
-    const count = store.import(JSON.parse(await file.text()));
-    render();
-    toast('已合并 ' + count + ' 条记录');
-  } catch (error) { toast(error instanceof SyntaxError ? '无法解析 JSON 备份文件' : error.message); }
-  finally { event.target.value = ''; }
-});
-window.addEventListener('storage', event => {
-  if (event.key === STORAGE_KEY || event.key === null) { store.load(); render(); }
-});
-if (window.albumWallDesktop) {
-  $('.profile-state').textContent = '保存在此电脑';
-  $('#localStorageDescription').textContent = '收藏保存在此电脑的唱片墙应用目录，退出、重启或更新应用后仍会保留。原浏览器的收藏可导出备份后在这里导入。';
-}
-let desktopHydratedSync = false;
-if (desktopLibrary && typeof desktopLibrary.loadSync === 'function') {
-  store.hydrateSync();
-  desktopHydratedSync = true;
-}
-setView(desktopLibrary && active().length ? 'wall' : 'home');
-if (desktopLibrary && (!desktopHydratedSync || store.diskReadBlocked)) {
-  store.hydrate().then(() => {
-    if (state.view === 'home' && active().length) setView('wall');
-    else render();
-    window.albumWallDesktop?.reportReady?.({ records: active().length, error: store.error || '' });
-  }).catch(error => {
-    if (state.view === 'home' && active().length) setView('wall');
-    else render();
-    window.albumWallDesktop?.reportReady?.({ records: active().length, error: error?.message || store.error || 'hydrate failed' });
+  const discover = view === 'discover';
+  $('#filterRow').hidden = !isCollectionView;
+  $('#sortSelect').hidden = !isCollectionView;
+  $('#showFilteredWallBtn').hidden = !isCollectionView;
+  $('#sectionTitle').firstChild.textContent = discover
+    ? (state.discoverMode === 'local' ? '共享本地曲库 ' : '外部检索结果 ')
+    : '我的收藏 ';
+
+  if (discover) {
+    $('#searchInput').value = state.discoverMode === 'external' ? state.discoveryQuery : '';
+  } else if (isCollectionView) {
+    $('#searchInput').value = state.filters.q;
+    $('#searchInput').placeholder = '筛选我的唱片、艺人、厂牌或评论…';
+    $('#searchField').hidden = true;
+    $('#searchKind').hidden = true;
+    $('#searchBtn').hidden = true;
+  }
+
+  $$('.nav button').forEach(btn => {
+    const active = btn.dataset.view === view;
+    btn.classList.toggle('active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
-} else if (desktopLibrary) {
-  window.albumWallDesktop?.reportReady?.({ records: active().length, error: store.error || '' });
+
+  await renderCurrentView();
 }
-if (cloudSync.status().connected) $('.profile-state').textContent = 'Supabase 已连接';
+
+// ============================================================================
+// Auth Modal & DB Status / Backup Modal
+// ============================================================================
+
+function openAuthModal(mode = 'login') {
+  state.authMode = mode;
+  updateAuthUI();
+  $$('[data-auth-mode]').forEach(b => b.classList.toggle('active', b.dataset.authMode === mode));
+  $('#authSubmitBtn').textContent = mode === 'register' ? '注册并登录' : '立即登录';
+  $('#authError').hidden = true;
+  if (!$('#authDialog').open) $('#authDialog').showModal();
+}
+
+async function openSettingsModal() {
+  $('#settingsDialog').showModal();
+  $('#dbSummaryText').textContent = '正在读取 MySQL 8.4 表统计…';
+  const status = await checkDbStatus();
+  if (!status) {
+    $('#dbSummaryText').textContent = `无法连接 MySQL：${state.dbError}`;
+    $('#dbTableCounts').innerHTML = '';
+    return;
+  }
+  $('#dbSummaryText').textContent =
+    `已连接 MySQL ${status.version} · 数据库 ${status.database} · ${status.entityCount} 个独立业务实体 / ${status.businessTableCount} 张业务表 + ${status.auditTableCount} 张技术审计表（零 ORM 原生 SQL）`;
+  $('#dbTableCounts').innerHTML = Object.entries(status.counts)
+    .map(([tbl, cnt]) => `<div class="table-count-cell"><code>${esc(tbl)}</code><strong>${cnt}</strong></div>`)
+    .join('');
+}
+
+async function downloadBlob(blob, filename) {
+  if (window.albumWallDesktop?.saveFile) {
+    const res = await window.albumWallDesktop.saveFile({ bytes: await blob.arrayBuffer(), filename });
+    return res.saved;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return true;
+}
+
+// ============================================================================
+// Event Bindings
+// ============================================================================
+
+function bindEvents() {
+  // Rating dropdown options (0–10 step 0.5)
+  const ratingOpts = '<option value="">全部评分</option>' +
+    Array.from({ length: 21 }, (_, i) => (20 - i) * 0.5)
+      .map(v => `<option value="${v}">≥ ${v.toFixed(1)} 分</option>`).join('');
+  $('#ratingFilter').innerHTML = $('#wallRatingFilter').innerHTML = ratingOpts;
+
+  // Navigation
+  $$('.nav button[data-view]').forEach(btn => btn.addEventListener('click', () => setView(btn.dataset.view)));
+  $('#brandHome').addEventListener('click', e => { e.preventDefault(); setView('home'); });
+  $('#discoverBtn').addEventListener('click', () => setView('discover'));
+  $('#newAlbumBtn').addEventListener('click', () => openEntityModal('album'));
+  $('#welcomeEnterBtn').addEventListener('click', () => setView(state.user ? 'wall' : 'discover'));
+  $('#welcomeDisplayBtn').addEventListener('click', () => setView('display'));
+  $('#welcomeAuthBtn').addEventListener('click', () => openAuthModal('login'));
+  $('#authBtn').addEventListener('click', () => openAuthModal('login'));
+  $('#gateLoginBtn').addEventListener('click', () => openAuthModal('login'));
+  $('#gateBrowseLocalBtn').addEventListener('click', () => { state.discoverMode = 'local'; setView('discover'); });
+  $('#settingsBtn').addEventListener('click', openSettingsModal);
+
+  // Close dialogs
+  $$('[data-close]').forEach(btn => {
+    btn.type = 'button';
+    btn.addEventListener('click', () => $('#' + btn.dataset.close)?.close());
+  });
+  $$('dialog').forEach(dlg => dlg.addEventListener('click', e => {
+    if (e.target !== dlg) return;
+    const rect = dlg.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) dlg.close();
+  }));
+
+  // Discover sub-tabs
+  $$('[data-discover-mode]').forEach(btn =>
+    btn.addEventListener('click', () => {
+      state.discoverMode = btn.dataset.discoverMode;
+      $('#searchInput').value = state.discoverMode === 'external' ? state.discoveryQuery : '';
+      renderDiscover();
+    })
+  );
+
+  // Search & collection filters
+  $('#searchForm').addEventListener('submit', e => {
+    e.preventDefault();
+    if (state.view === 'discover' && state.discoverMode === 'external') runExternalSearch(false);
+    else if (state.view === 'discover') renderDiscover();
+    else { state.filters.q = $('#searchInput').value; renderLibrary(); }
+  });
+  let searchDebounce = null;
+  $('#searchInput').addEventListener('input', e => {
+    clearTimeout(searchDebounce);
+    if (state.view === 'discover' && state.discoverMode === 'external') {
+      cancelSearch();
+      state.search = { ...state.search, phase: 'idle', items: [], total: 0, nextOffset: 0 };
+      renderDiscover();
+      if (!e.isComposing && e.target.value.trim().length >= 2) {
+        runExternalSearch.timer = setTimeout(() => runExternalSearch(false), 600);
+      }
+    } else if (state.view === 'discover') {
+      searchDebounce = setTimeout(() => renderDiscover(), 220);
+    } else {
+      state.filters.q = e.target.value;
+      searchDebounce = setTimeout(() => renderLibrary(), 220);
+    }
+  });
+  $('#searchField').addEventListener('change', () => { if ($('#searchInput').value.trim().length >= 2) runExternalSearch(false); });
+  $('#searchKind').addEventListener('change', () => { if ($('#searchInput').value.trim().length >= 2) runExternalSearch(false); });
+  $('#loadMoreBtn').addEventListener('click', () => runExternalSearch(true));
+
+  $$('#filterRow [data-status]').forEach(btn =>
+    btn.addEventListener('click', () => { state.filters.status = btn.dataset.status; renderLibrary(); })
+  );
+  $('#artistFilter').addEventListener('change', e => { state.filters.artistId = e.target.value; renderLibrary(); });
+  $('#labelFilter').addEventListener('change', e => { state.filters.labelId = e.target.value; renderLibrary(); });
+  $('#listFilter').addEventListener('change', e => { state.filters.listId = e.target.value; renderLibrary(); });
+  $('#ratingFilter').addEventListener('change', e => { state.filters.minRating = e.target.value; renderLibrary(); });
+  $('#yearFromFilter').addEventListener('change', e => { state.filters.yearFrom = e.target.value; renderLibrary(); });
+  $('#yearToFilter').addEventListener('change', e => { state.filters.yearTo = e.target.value; renderLibrary(); });
+  $('#sortSelect').addEventListener('change', e => { state.filters.sort = e.target.value; renderLibrary(); });
+
+  $('#showFilteredWallBtn').addEventListener('click', () => {
+    state.displayFilters = {
+      status: state.filters.status,
+      artistId: state.filters.artistId,
+      labelId: state.filters.labelId,
+      listId: state.filters.listId,
+      minRating: state.filters.minRating,
+      yearFrom: state.filters.yearFrom,
+      yearTo: state.filters.yearTo,
+      q: state.filters.q
+    };
+    setView('display');
+  });
+
+  // Wall Display controls
+  for (const [sel, key] of [
+    ['#wallStatusFilter', 'status'],
+    ['#wallArtistFilter', 'artistId'],
+    ['#wallLabelFilter', 'labelId'],
+    ['#wallListFilter', 'listId'],
+    ['#wallRatingFilter', 'minRating'],
+    ['#wallYearFrom', 'yearFrom'],
+    ['#wallYearTo', 'yearTo']
+  ]) {
+    $(sel).addEventListener('change', e => { state.displayFilters[key] = e.target.value; renderWallDisplayView(); });
+  }
+  $('#wallQueryFilter').addEventListener('input', e => {
+    clearTimeout(searchDebounce);
+    state.displayFilters.q = e.target.value;
+    searchDebounce = setTimeout(() => renderWallDisplayView(), 220);
+  });
+  $('#resetWallFiltersBtn').addEventListener('click', () => {
+    state.displayFilters = { status: 'all', artistId: '', labelId: '', listId: '', minRating: '', yearFrom: '', yearTo: '', q: '' };
+    renderWallDisplayView();
+  });
+  $('#pauseWallBtn').addEventListener('click', () => {
+    const paused = displayWall.togglePause();
+    $('#pauseWallBtn').textContent = paused ? '继续滚动' : '暂停滚动';
+  });
+  $('#fullscreenWallBtn').addEventListener('click', async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await $('#wallDisplay').requestFullscreen();
+    } catch { toast('当前窗口不支持全屏'); }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    const pure = document.fullscreenElement === $('#wallDisplay');
+    document.body.classList.toggle('wall-pure-mode', pure);
+    $('#fullscreenWallBtn').textContent = pure ? '退出全屏' : '全屏展示';
+    if (state.view === 'display') displayWall.show(true);
+  });
+  $('#exportWallBtn').addEventListener('click', async () => {
+    const btn = $('#exportWallBtn');
+    btn.disabled = true; btn.textContent = '正在导出…';
+    try {
+      const blob = await displayWall.export();
+      const saved = await downloadBlob(blob, `album-wall-${new Date().toISOString().slice(0, 10)}.png`);
+      if (saved) toast('当前墙面已导出为 PNG');
+    } catch (error) { toast('导出失败：' + error.message); }
+    finally { btn.disabled = $('#displayCanvas').hidden; btn.textContent = '导出 PNG 截图'; }
+  });
+  $('#backToLibraryBtn').addEventListener('click', async () => {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    setView('wall');
+  });
+  $('#displayCanvas').addEventListener('click', e => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const album = displayWall.albumAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (album?.album_id) openAlbumModal(album.album_id);
+  });
+
+  // Range Filter panel
+  ['#filterMinRating', '#filterMaxRating'].forEach(sel => {
+    const el = $(sel);
+    el.addEventListener('pointerdown', e => { activeRangeControl = e.currentTarget; updatePanelRangeSummary(); });
+    el.addEventListener('focus', e => { activeRangeControl = e.currentTarget; updatePanelRangeSummary(); });
+    const rel = () => { activeRangeControl = null; updatePanelRangeSummary(); };
+    el.addEventListener('pointerup', rel);
+    el.addEventListener('blur', rel);
+  });
+  $('#filterMinRating').addEventListener('input', e => {
+    state.panelFilters.minRating = String(Math.min(Number(e.target.value), Number(state.panelFilters.maxRating)));
+    updatePanelRangeSummary();
+  });
+  $('#filterMinRating').addEventListener('change', () => renderFilterPanelView());
+  $('#filterMaxRating').addEventListener('input', e => {
+    state.panelFilters.maxRating = String(Math.max(Number(e.target.value), Number(state.panelFilters.minRating)));
+    updatePanelRangeSummary();
+  });
+  $('#filterMaxRating').addEventListener('change', () => renderFilterPanelView());
+  $('#filterIncludeUnrated').addEventListener('change', e => { state.panelFilters.includeUnrated = e.target.checked; renderFilterPanelView(); });
+  for (const [sel, key] of [
+    ['#panelStatusFilter', 'status'],
+    ['#panelArtistFilter', 'artistId'],
+    ['#panelLabelFilter', 'labelId'],
+    ['#panelListFilter', 'listId'],
+    ['#panelYearFrom', 'yearFrom'],
+    ['#panelYearTo', 'yearTo']
+  ]) {
+    $(sel).addEventListener('change', e => { state.panelFilters[key] = e.target.value; renderFilterPanelView(); });
+  }
+  $('#panelQueryFilter').addEventListener('input', e => {
+    clearTimeout(searchDebounce);
+    state.panelFilters.q = e.target.value;
+    searchDebounce = setTimeout(() => renderFilterPanelView(), 220);
+  });
+  $('#resetPanelFiltersBtn').addEventListener('click', () => {
+    state.panelFilters = { status: 'all', artistId: '', labelId: '', listId: '', minRating: '0', maxRating: '10', includeUnrated: true, yearFrom: '', yearTo: '', q: '' };
+    renderFilterPanelView();
+  });
+  $('#showRangeOnWallBtn').addEventListener('click', () => {
+    state.displayFilters = {
+      status: state.panelFilters.status,
+      artistId: state.panelFilters.artistId,
+      labelId: state.panelFilters.labelId,
+      listId: state.panelFilters.listId,
+      minRating: state.panelFilters.minRating === '0' && state.panelFilters.includeUnrated ? '' : state.panelFilters.minRating,
+      yearFrom: state.panelFilters.yearFrom,
+      yearTo: state.panelFilters.yearTo,
+      q: state.panelFilters.q
+    };
+    setView('display');
+  });
+
+  // Rankings metric
+  $('#rankingMetric').addEventListener('change', e => { state.rankingMetric = e.target.value; renderRankingsView(); });
+
+  // Album Lists actions
+  $('#createListBtn').addEventListener('click', () => openEntityModal('list'));
+  $('#editListBtn').addEventListener('click', () => { if (state.activeListDetail) openEntityModal('list', state.activeListDetail); });
+  $('#deleteListBtn').addEventListener('click', async () => {
+    if (!state.activeListDetail) return;
+    if (!confirm(`确定删除专题清单《${state.activeListDetail.name}》？（仅清理清单条目，不删除共享专辑与个人收藏）`)) return;
+    try {
+      await listApi.remove(state.activeListDetail.list_id);
+      toast('专题清单已删除');
+      state.activeListId = null;
+      await renderListsView();
+    } catch (error) { toast(error.message); }
+  });
+  $('#showListOnWallBtn').addEventListener('click', () => {
+    if (!state.activeListDetail) return;
+    state.displayFilters = { status: 'all', artistId: '', labelId: '', listId: String(state.activeListDetail.list_id), minRating: '', yearFrom: '', yearTo: '', q: '' };
+    setView('display');
+  });
+  $('#addAlbumToListForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const albumId = Number($('#addAlbumToListSelect').value);
+    if (!albumId || !state.activeListId) return;
+    try {
+      await listApi.addItem(state.activeListId, albumId);
+      toast('已通过 sp_add_album_to_list 加入专题清单');
+      await renderListsView();
+    } catch (error) { toast(error.message); }
+  });
+
+  // Catalog tabs & CRUD
+  $$('[data-catalog-tab]').forEach(btn =>
+    btn.addEventListener('click', () => {
+      state.catalogTab = btn.dataset.catalogTab;
+      state.catalogQuery = '';
+      $('#catalogSearchInput').value = '';
+      renderCatalogView();
+    })
+  );
+  $('#catalogSearchInput').addEventListener('input', e => {
+    clearTimeout(searchDebounce);
+    state.catalogQuery = e.target.value;
+    searchDebounce = setTimeout(() => renderCatalogView(), 220);
+  });
+  $('#catalogCreateBtn').addEventListener('click', () => {
+    const map = { albums: 'album', artists: 'artist', labels: 'label', songs: 'song' };
+    openEntityModal(map[state.catalogTab]);
+  });
+
+  // Album Detail Modal tabs & forms
+  $$('[data-detail-tab]').forEach(btn => btn.addEventListener('click', () => setDetailModalTab(btn.dataset.detailTab)));
+  $('#statusInput').addEventListener('change', syncDetailRatingUI);
+  $('#ratingInput').addEventListener('input', () => { $('#ratingInput').dataset.unrated = 'false'; syncDetailRatingUI(); });
+  $('#clearRatingBtn').addEventListener('click', () => { $('#ratingInput').dataset.unrated = 'true'; syncDetailRatingUI(); });
+
+  $('#recordForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!state.user) { $('#albumDialog').close(); openAuthModal('login'); return; }
+    const album = state.editingDetail;
+    if (!album) return;
+    const status = $('#statusInput').value;
+    const rating = status === 'wish' || $('#ratingInput').dataset.unrated === 'true' ? null : Number($('#ratingInput').value);
+    const review = $('#noteInput').value.trim() || null;
+    try {
+      await collectionApi.upsert(album.album_id, { status, rating, review });
+      $('#albumDialog').close();
+      toast('收藏已保存（已触发 sp_set_collection 与审计记录）');
+      await Promise.all([refreshStats(), renderCurrentView()]);
+    } catch (error) {
+      $('#recordError').textContent = error.message;
+      $('#recordError').hidden = false;
+    }
+  });
+
+  $('#removeBtn').addEventListener('click', async () => {
+    const album = state.editingDetail;
+    if (!album) return;
+    try {
+      await collectionApi.remove(album.album_id);
+      $('#albumDialog').close();
+      toast('已移出个人收藏（已记录 DELETE 审计，共享专辑保留）');
+      await Promise.all([refreshStats(), renderCurrentView()]);
+    } catch (error) {
+      $('#recordError').textContent = error.message;
+      $('#recordError').hidden = false;
+    }
+  });
+
+  $('#detailAddToListForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const listId = Number($('#detailListSelect').value);
+    const album = state.editingDetail;
+    if (!listId || !album) return;
+    try {
+      await listApi.addItem(listId, album.album_id);
+      toast('已加入专题清单');
+      await openAlbumModal(album.album_id, 'collection');
+    } catch (error) { toast(error.message); }
+  });
+
+  $('#editAlbumForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const album = state.editingDetail;
+    if (!album) return;
+    try {
+      await albumApi.update(album.album_id, {
+        title: $('#editAlbumTitle').value,
+        album_type: $('#editAlbumType').value,
+        first_release_year: $('#editAlbumYear').value || null,
+        cover_url: $('#editAlbumCover').value || null,
+        description: $('#editAlbumDesc').value || null
+      });
+      toast('专辑基本资料已更新');
+      await openAlbumModal(album.album_id, 'manage');
+      renderCurrentView();
+    } catch (error) { toast(error.message); }
+  });
+
+  $('#deleteAlbumBtn').addEventListener('click', async () => {
+    const album = state.editingDetail;
+    if (!album) return;
+    if (!confirm(`确认删除专辑《${album.title}》？\n如果已被收藏或清单引用，MySQL 外键 RESTRICT 将自动阻止删除。`)) return;
+    try {
+      await albumApi.remove(album.album_id);
+      $('#albumDialog').close();
+      toast('本地专辑已删除（级联清理了关联曲目与艺人联系）');
+      await renderCurrentView();
+    } catch (error) { toast(error.message); }
+  });
+
+  $('#addAlbumArtistForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const album = state.editingDetail;
+    if (!album) return;
+    try {
+      await albumApi.addArtist(album.album_id, {
+        primary_name: $('#addAlbumArtistName').value,
+        role: $('#addAlbumArtistRole').value || 'primary'
+      });
+      $('#addAlbumArtistName').value = '';
+      toast('已关联艺人');
+      await openAlbumModal(album.album_id, 'manage');
+      renderCurrentView();
+    } catch (error) { toast(error.message); }
+  });
+
+  $('#addAlbumLabelForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const album = state.editingDetail;
+    if (!album) return;
+    try {
+      await albumApi.addLabel(album.album_id, {
+        name: $('#addAlbumLabelName').value,
+        label_role: $('#addAlbumLabelRole').value || 'release'
+      });
+      $('#addAlbumLabelName').value = '';
+      toast('已关联唱片公司');
+      await openAlbumModal(album.album_id, 'manage');
+      renderCurrentView();
+    } catch (error) { toast(error.message); }
+  });
+
+  $('#addAlbumTrackForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const album = state.editingDetail;
+    if (!album) return;
+    const existingSongId = $('#trackExistingSongSelect').value;
+    const payload = {
+      disc_no: Number($('#trackDiscInput').value),
+      track_no: Number($('#trackNoInput').value),
+      duration_sec: $('#trackDurationInput').value === '' ? null : Number($('#trackDurationInput').value),
+      ...(existingSongId
+        ? { song_id: Number(existingSongId) }
+        : {
+            title: $('#trackTitleInput').value,
+            composer: $('#trackComposerInput').value || null,
+            lyricist: $('#trackLyricistInput').value || null
+          })
+    };
+    try {
+      await albumApi.addTrack(album.album_id, payload);
+      toast('已添加曲目至 album_song');
+      await openAlbumModal(album.album_id, 'manage');
+      renderCurrentView();
+    } catch (error) { toast(error.message); }
+  });
+
+  // Generic Entity Form submit
+  $('#entityForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const modal = state.entityModal;
+    if (!modal) return;
+    const fd = new FormData(e.currentTarget);
+    const data = Object.fromEntries(fd.entries());
+    try {
+      if (modal.kind === 'album') {
+        const payload = {
+          title: data.title,
+          album_type: data.album_type,
+          first_release_year: data.first_release_year || null,
+          cover_url: data.cover_url || null,
+          description: data.description || null,
+          artists: data.artist_name?.trim() ? [{ primary_name: data.artist_name.trim(), role: 'primary' }] : [],
+          labels: data.label_name?.trim() ? [{ name: data.label_name.trim(), label_role: 'release' }] : [],
+          collection: data.collect_status ? { status: data.collect_status, rating: null, review: null } : null
+        };
+        const res = await albumApi.create(payload);
+        $('#entityDialog').close();
+        toast(`已录入逻辑专辑《${res.album.title}》`);
+      } else if (modal.kind === 'artist') {
+        if (modal.existing) await artistApi.update(modal.existing.artist_id, data);
+        else await artistApi.create(data);
+        $('#entityDialog').close();
+        toast(modal.existing ? '艺人资料已更新' : '已新增艺人');
+      } else if (modal.kind === 'label') {
+        if (modal.existing) await labelApi.update(modal.existing.label_id, data);
+        else await labelApi.create(data);
+        $('#entityDialog').close();
+        toast(modal.existing ? '唱片公司资料已更新' : '已新增唱片公司');
+      } else if (modal.kind === 'song') {
+        if (modal.existing) await songApi.update(modal.existing.song_id, data);
+        else await songApi.create(data);
+        $('#entityDialog').close();
+        toast(modal.existing ? '歌曲作品资料已更新' : '已新增歌曲作品');
+      } else if (modal.kind === 'list') {
+        if (modal.existing) await listApi.update(modal.existing.list_id, data);
+        else {
+          const created = await listApi.create(data);
+          state.activeListId = created.list.list_id;
+        }
+        $('#entityDialog').close();
+        toast(modal.existing ? '专题清单已更新' : '专题清单已创建');
+      }
+      await Promise.all([refreshStats(), renderCurrentView()]);
+    } catch (error) {
+      $('#entityFormError').textContent = error.message;
+      $('#entityFormError').hidden = false;
+    }
+  });
+
+  // Auth Modal
+  $$('[data-auth-mode]').forEach(btn =>
+    btn.addEventListener('click', () => openAuthModal(btn.dataset.authMode))
+  );
+  $$('[data-demo-user]').forEach(btn =>
+    btn.addEventListener('click', () => {
+      openAuthModal('login');
+      $('#authUsername').value = btn.dataset.demoUser;
+      $('#authPassword').value = 'albumwall';
+    })
+  );
+  $('#authForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const username = $('#authUsername').value.trim();
+    const password = $('#authPassword').value;
+    $('#authError').hidden = true;
+    try {
+      const res = state.authMode === 'register'
+        ? await authApi.register(username, password)
+        : await authApi.login(username, password);
+      state.user = res.user;
+      state.activeListId = null;
+      updateAuthUI();
+      $('#authDialog').close();
+      toast(`欢迎，${res.user.username}`);
+      await Promise.all([refreshStats(), renderCurrentView()]);
+    } catch (error) {
+      $('#authError').textContent = error.message;
+      $('#authError').hidden = false;
+    }
+  });
+  $('#logoutBtn').addEventListener('click', async () => {
+    await authApi.logout();
+    state.user = null;
+    state.collections = [];
+    state.lists = [];
+    state.activeListId = null;
+    updateAuthUI();
+    $('#authDialog').close();
+    toast('已退出登录');
+    await renderCurrentView();
+  });
+
+  // Backup import / export
+  $('#importBuiltinBtn').addEventListener('click', async () => {
+    if (!state.user) { $('#settingsDialog').close(); openAuthModal('login'); toast('请先登录账号后再导入演示备份'); return; }
+    const btn = $('#importBuiltinBtn');
+    btn.disabled = true; btn.textContent = '事务导入中…';
+    try {
+      const res = await dbApi.importBuiltinBackup();
+      toast(`已原子导入 ${res.importedCollections} 条收藏记录（新增 ${res.importedAlbums} 张逻辑专辑）`);
+      await Promise.all([openSettingsModal(), refreshStats(), renderCurrentView()]);
+    } catch (error) {
+      toast('导入失败：' + error.message);
+    } finally {
+      btn.disabled = false; btn.textContent = '一键导入内置 170 张唱片备份';
+    }
+  });
+  $('#importBtn').addEventListener('click', () => $('#importInput').click());
+  $('#importInput').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      if (!state.user) { openAuthModal('login'); toast('请先登录账号'); return; }
+      const parsed = JSON.parse(await file.text());
+      const res = await dbApi.importBackup(parsed);
+      toast(`已事务导入 ${res.importedCollections} 条收藏（新增 ${res.importedAlbums} 张专辑）`);
+      await Promise.all([openSettingsModal(), refreshStats(), renderCurrentView()]);
+    } catch (error) {
+      toast('导入失败：' + error.message);
+    } finally {
+      e.target.value = '';
+    }
+  });
+  $('#exportBtn').addEventListener('click', async () => {
+    if (!state.user) { openAuthModal('login'); toast('请先登录账号'); return; }
+    try {
+      const data = await dbApi.exportBackup();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const saved = await downloadBlob(blob, `album-wall-${state.user.username}-${new Date().toISOString().slice(0, 10)}.json`);
+      if (saved) toast('已从 MySQL 导出 JSON 备份');
+    } catch (error) {
+      toast('导出失败：' + error.message);
+    }
+  });
+}
+
+// ============================================================================
+// App Initialization
+// ============================================================================
+
+async function bootstrap() {
+  bindEvents();
+  await Promise.all([checkDbStatus(), refreshSession()]);
+  await setView(state.user ? 'wall' : 'home');
+}
+
+bootstrap();

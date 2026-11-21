@@ -4,18 +4,26 @@ import { coverLoader } from './cover-loader.js';
 const PLACEHOLDER = new URL('./cover-placeholder.svg', import.meta.url).href;
 
 export function coverUrl(album) {
-  if (album.source === 'apple') {
-    const match = /^apple-(TW|HK|US|GB)-(\d{1,20})$/.exec(album.id);
+  if (!album) return PLACEHOLDER;
+  if (album.cover_url && /^https?:\/\//i.test(album.cover_url)) return album.cover_url;
+  const source = album.external_source || album.source;
+  const extId = String(album.external_id || album.id || '');
+  if (source === 'apple') {
+    const match = /^apple-(TW|HK|US|GB)-(\d{1,20})$/.exec(extId);
     return match ? apiUrl(`/api/apple-cover/${match[1]}/${match[2]}?v=1`) : PLACEHOLDER;
   }
-  if (album.source !== 'musicbrainz') return PLACEHOLDER;
-  const params = new URLSearchParams({ title: album.title, artist: album.artist, year: album.year || '', v: '7' });
-  (album.titleAliases || []).slice(0,8).forEach(alias => params.append('titleAlias',alias));
-  // Catalogued aliases bridge localized storefront names, including
-  // collaborations where more than one credited artist is present.
-  (album.artists || []).flatMap(artist => [artist.name, ...(artist.aliases || [])]).slice(0, 15)
+  if (source !== 'musicbrainz' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(extId)) {
+    return PLACEHOLDER;
+  }
+  const artistName = album.artist_names || album.artist || '';
+  const year = String(album.first_release_year ?? album.year ?? '');
+  const params = new URLSearchParams({ title: album.title || '', artist: artistName, year, v: '7' });
+  (album.titleAliases || []).slice(0, 8).forEach(alias => params.append('titleAlias', alias));
+  (album.artists || [])
+    .flatMap(artist => [artist.primary_name || artist.name, artist.local_name, ...(artist.aliases || [])].filter(Boolean))
+    .slice(0, 15)
     .forEach(alias => params.append('artistAlias', alias));
-  return apiUrl('/api/cover/' + encodeURIComponent(album.id) + '?' + params);
+  return apiUrl('/api/cover/' + encodeURIComponent(extId) + '?' + params);
 }
 
 // The canvas is both the live wall and the export surface: no DOM re-layout or CORS capture.

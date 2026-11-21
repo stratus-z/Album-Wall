@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#315d4c">
-  <meta name="description" content="检索唱片，收藏声音，记录你的聆听旅程。">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data: http://127.0.0.1:* https://coverartarchive.org https://archive.org https://*.archive.org; style-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:* https://*.supabase.co; base-uri 'none'; frame-ancestors 'none'; form-action 'self'">
+  <meta name="theme-color" content="#2f6b54">
+  <meta name="description" content="Album Wall：基于 MySQL 8.4 原生 SQL 的个人唱片收藏、专题清单与唱片墙数据库应用系统。">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data: https: http:; style-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:*; base-uri 'none'; frame-ancestors 'none'; form-action 'self'">
   <title>唱片墙 · Album Wall</title>
   <link rel="icon" href="./cover-placeholder.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
@@ -15,134 +15,471 @@
   <div class="app">
     <aside class="sidebar">
       <a class="brand" href="#" id="brandHome" aria-label="唱片墙首页"><span class="brand-mark">◉</span><span>唱片墙<small>ALBUM WALL</small></span></a>
-      <div class="eyebrow nav-caption">YOUR LISTENING ROOM</div>
+      <div class="eyebrow nav-caption">MYSQL 8.4 · 3NF</div>
       <nav class="nav" aria-label="主要导航">
         <button data-view="home" aria-label="聆听空间" title="聆听空间"><span class="nav-symbol" aria-hidden="true">◉</span><span>聆听空间</span></button>
         <button class="active" data-view="wall" aria-current="page" aria-label="我的唱片墙" title="我的唱片墙"><span class="nav-symbol" aria-hidden="true">▦</span><span>我的唱片墙</span></button>
-        <button data-view="discover" aria-label="发现唱片" title="发现唱片"><span class="nav-symbol" aria-hidden="true">⌕</span><span>发现唱片</span></button>
+        <button data-view="discover" aria-label="发现与导入" title="发现与导入"><span class="nav-symbol" aria-hidden="true">⌕</span><span>发现与导入</span></button>
         <button data-view="listened" aria-label="听过的" title="听过的"><span class="nav-symbol" aria-hidden="true">✓</span><span>听过的</span></button>
-        <button data-view="wanted" aria-label="想听清单" title="想听清单"><span class="nav-symbol" aria-hidden="true">♡</span><span>想听清单</span></button>
-        <button data-view="rankings" aria-label="我的排行" title="我的排行"><span class="nav-symbol" aria-hidden="true">↗</span><span>我的排行</span></button>
+        <button data-view="wish" aria-label="想听清单" title="想听清单"><span class="nav-symbol" aria-hidden="true">♡</span><span>想听清单</span></button>
+        <button data-view="lists" aria-label="专题清单" title="专题清单"><span class="nav-symbol" aria-hidden="true">☰</span><span>专题清单</span></button>
+        <button data-view="catalog" aria-label="资料库管理" title="资料库管理"><span class="nav-symbol" aria-hidden="true">⊞</span><span>资料库管理</span></button>
+        <button data-view="rankings" aria-label="排行与审计" title="排行与审计"><span class="nav-symbol" aria-hidden="true">↗</span><span>排行与审计</span></button>
         <button data-view="filters" aria-label="范围筛选" title="范围筛选"><span class="nav-symbol" aria-hidden="true">◒</span><span>范围筛选</span></button>
         <button data-view="display" aria-label="墙面展示" title="墙面展示"><span class="nav-symbol" aria-hidden="true">◌</span><span>墙面展示</span></button>
       </nav>
       <div class="sidebar-bottom">
-        <div class="sidebar-note">每张唱片，<br>都有一个属于你的故事。</div>
-        <div class="profile"><span class="avatar">◉</span><div><div class="profile-name">我的音乐档案</div><div class="profile-state">保存在此浏览器</div></div></div>
+        <div class="sidebar-note">6 实体 · 11 业务表<br>MySQL 8.4 原生 SQL</div>
+        <div class="profile" id="sidebarProfile"><span class="avatar" id="sidebarAvatar">◉</span><div><div class="profile-name" id="sidebarUser">未登录</div><div class="profile-state" id="sidebarDbState">MySQL 8.4</div></div></div>
       </div>
     </aside>
+
     <main class="main">
       <header class="topbar">
-        <div class="crumb">音乐档案 / <strong id="breadcrumb">我的唱片墙</strong></div>
-        <div class="top-actions"><span class="local-badge"><i></i>本地模式</span><button class="secondary" id="settingsBtn" aria-label="数据与同步" title="数据与同步">数据与同步</button></div>
+        <div class="crumb">Album Wall / <strong id="breadcrumb">我的唱片墙</strong></div>
+        <div class="top-actions">
+          <span class="db-pill" id="dbStatusPill" title="数据库状态"><i></i><span id="dbStatusLabel">MySQL 8.4</span></span>
+          <button class="secondary user-btn" id="authBtn" aria-label="账号与登录" title="登录 / 切换账号">未登录 · 登录</button>
+          <button class="secondary" id="settingsBtn" aria-label="数据库与备份" title="数据库与备份">数据库与备份</button>
+        </div>
       </header>
+
       <div id="storageWarning" class="notice error-notice" role="alert" hidden></div>
+
+      <!-- 1. 欢迎页（聆听空间） -->
       <section id="welcomeSection" class="welcome-section" aria-label="我的唱片墙预览">
         <canvas id="welcomeCanvas" class="welcome-canvas" role="img" aria-label="我的收藏倾斜排列，缓慢向左滚动"></canvas>
         <div class="welcome-scrim"></div>
-        <div class="welcome-copy"><h1>我的唱片墙</h1><div class="button-row"><button class="primary" id="welcomeEnterBtn">查看收藏</button><button class="secondary" id="welcomeDisplayBtn">全屏展示</button></div></div>
-        <div class="welcome-bottom"><span id="welcomeCaption">还没有收藏</span></div>
+        <div class="welcome-copy">
+          <div class="eyebrow">PERSONAL RECORD COLLECTION · MYSQL 8.4</div>
+          <h1>我的唱片墙</h1>
+          <p id="welcomeSubtitle">连接公开音乐数据库与本地 MySQL 关系库，记录你的专辑收藏、曲目资料与专题清单。</p>
+          <div class="button-row">
+            <button class="primary" id="welcomeEnterBtn">进入唱片库</button>
+            <button class="secondary" id="welcomeDisplayBtn">全屏展示</button>
+            <button class="secondary" id="welcomeAuthBtn" hidden>登录 / 注册账号</button>
+          </div>
+        </div>
+        <div class="welcome-bottom"><span id="welcomeCaption">准备就绪</span><span>6 独立实体 · 11 业务表 · 原生 SQL</span></div>
       </section>
-      <section class="hero">
-        <div><div class="eyebrow">A LIFE IN RECORDS</div><h1 id="pageTitle">我的唱片墙</h1><p id="pageDescription">把听过的声音，留在属于你的墙上。</p></div>
-        <button class="primary discover-cta" id="discoverBtn">＋ 发现新唱片</button>
+
+      <!-- 通用 Hero 与统计条 -->
+      <section class="hero" id="heroSection">
+        <div>
+          <div class="eyebrow">A LIFE IN RECORDS</div>
+          <h1 id="pageTitle">我的唱片墙</h1>
+          <p id="pageDescription">把听过的声音，留在属于你的墙上。</p>
+        </div>
+        <div class="hero-actions">
+          <button class="secondary" id="newAlbumBtn">＋ 手动录入专辑</button>
+          <button class="primary discover-cta" id="discoverBtn">⌕ 发现与导入</button>
+        </div>
       </section>
-      <section class="stats" aria-label="收藏统计">
+
+      <section class="stats" id="statsSection" aria-label="收藏统计">
         <div class="stat"><div class="stat-label">墙上唱片</div><span class="stat-value" id="statTotal">0</span><span class="stat-note">张</span></div>
         <div class="stat"><div class="stat-label">已听过</div><span class="stat-value" id="statPlayed">0</span><span class="stat-note" id="statPercent">0%</span></div>
-        <div class="stat"><div class="stat-label">我的平均评分</div><span class="stat-value" id="statRating">—</span><span class="stat-note">/ 10</span></div>
+        <div class="stat"><div class="stat-label">我的平均评分</div><span class="stat-value" id="statRating">—</span><span class="stat-note" id="statRatedNote">/ 10</span></div>
         <div class="stat"><div class="stat-label">收藏艺人</div><span class="stat-value" id="statArtists">0</span><span class="stat-note">位</span></div>
       </section>
+
+      <!-- 未登录引导 -->
+      <section id="loginGate" class="empty onboarding" hidden>
+        <img src="./cover-placeholder.svg" alt="" class="empty-record">
+        <div class="eyebrow">MULTI-USER ISOLATION · E1 APP_USER</div>
+        <h2>请先登录个人音乐档案</h2>
+        <p>本系统支持多用户独立收藏与专题清单隔离。可立即使用演示账号（<code>demo_zhou</code> / <code>demo_sun</code> / <code>demo_zeng</code>，密码 <code>albumwall</code>）或注册新账号。</p>
+        <div class="button-row center-row">
+          <button class="primary" id="gateLoginBtn">登录 / 注册</button>
+          <button class="secondary" id="gateBrowseLocalBtn">先浏览共享本地曲库</button>
+        </div>
+      </section>
+
+      <!-- 2. 动态墙面展示 -->
       <section id="wallDisplay" class="wall-display" hidden aria-label="唱片墙展示">
-        <div class="display-toolbar"><div><div class="eyebrow">A MOVING WALL OF SOUND</div><h2>把声音，挂在墙上。</h2><p>点击唱片查看详情，定格此刻，带走一面属于你的墙。</p></div><div class="display-actions"><button class="secondary" id="pauseWallBtn">暂停滚动</button><button class="secondary" id="fullscreenWallBtn">全屏展示</button><button class="primary" id="exportWallBtn">导出 PNG 截图</button></div></div>
+        <div class="display-toolbar">
+          <div>
+            <div class="eyebrow">A MOVING WALL OF SOUND</div>
+            <h2>把声音，挂在墙上。</h2>
+            <p>读取与收藏页一致的 MySQL 组合筛选结果；点击封面可查看详情，支持暂停、全屏与导出 PNG。</p>
+          </div>
+          <div class="display-actions">
+            <button class="secondary" id="pauseWallBtn">暂停滚动</button>
+            <button class="secondary" id="fullscreenWallBtn">全屏展示</button>
+            <button class="primary" id="exportWallBtn">导出 PNG 截图</button>
+          </div>
+        </div>
         <div class="wall-filters" role="group" aria-label="展示筛选">
           <label>最低评分<select id="wallRatingFilter" aria-label="展示最低评分"><option value="">全部评分</option></select></label>
-          <label>聆听状态<select id="wallStatusFilter"><option value="all">全部状态</option><option value="listened">听过</option><option value="wanted">想听</option></select></label>
+          <label>聆听状态<select id="wallStatusFilter"><option value="all">全部状态</option><option value="listened">听过</option><option value="wish">想听</option></select></label>
           <label>艺人<select id="wallArtistFilter"><option value="">所有艺人</option></select></label>
-          <label>类别<select id="wallGenreFilter"><option value="">所有类别</option></select></label>
-          <label class="wall-query">关键词<input type="search" id="wallQueryFilter" placeholder="专辑、艺人或简评" maxlength="120"></label>
+          <label>唱片公司<select id="wallLabelFilter"><option value="">所有厂牌</option></select></label>
+          <label>专题清单<select id="wallListFilter"><option value="">全部清单</option></select></label>
+          <label>起始年份<input type="number" id="wallYearFrom" min="1000" max="2100" placeholder="如 2000" class="year-input"></label>
+          <label>截止年份<input type="number" id="wallYearTo" min="1000" max="2100" placeholder="如 2026" class="year-input"></label>
+          <label class="wall-query">关键词<input type="search" id="wallQueryFilter" placeholder="专辑、艺人、厂牌或评论" maxlength="120"></label>
           <button class="text-btn" id="resetWallFiltersBtn">清除筛选</button>
         </div>
-        <p class="wall-filter-summary" id="wallFilterSummary" role="status">筛选会同时应用于全屏展示与导出截图</p>
-        <div id="wallEmpty" class="empty wall-empty" hidden><h2>没有符合条件的唱片</h2><p>试着降低最低评分，或清除筛选后再展示。</p></div>
+        <p class="wall-filter-summary" id="wallFilterSummary" role="status">筛选条件经由 MySQL 原生 SQL 查询，并同时应用于全屏展示与 PNG 导出</p>
+        <div id="wallEmpty" class="empty wall-empty" hidden><h2>没有符合条件的唱片</h2><p>试着调整筛选条件，或清除筛选后再展示。</p></div>
         <canvas class="wall-canvas" id="displayCanvas" role="img" aria-label="倾斜排列并向左滚动的唱片墙，可暂停并导出当前画面"></canvas>
         <div class="display-footer"><span>DISPLAY MODE · <strong id="wallCount">0 张唱片</strong></span><button class="text-btn" id="backToLibraryBtn">返回唱片库</button></div>
       </section>
-      <section id="rankingsSection" class="ranking-section" hidden aria-label="我的音乐排行">
-        <div class="section-head"><h2>我的排行 <span id="rankingCount">0 位艺人</span></h2><span class="eyebrow">PERSONAL CHARTS</span></div>
-        <div class="ranking-toolbar"><p>按收藏数量、平均评分和已听数量查看你最常收藏的艺人。</p><label>排序方式<select id="rankingMetric"><option value="albums">收藏唱片数</option><option value="average">平均评分</option><option value="listened">已听唱片数</option></select></label></div>
+
+      <!-- 3. 专题清单（E6 album_list + album_list_item） -->
+      <section id="listsSection" class="lists-section" hidden aria-label="专题清单管理">
+        <div class="split-layout">
+          <div class="list-sidebar-pane">
+            <div class="pane-head">
+              <h2>我的专题清单 <span id="listsTotalCount">0 个</span></h2>
+              <button class="primary small-btn" id="createListBtn">＋ 新建清单</button>
+            </div>
+            <div id="listsIndex" class="list-cards"></div>
+          </div>
+          <div class="list-detail-pane">
+            <div id="listDetailEmpty" class="empty">
+              <h2>选择或创建一个专题清单</h2>
+              <p>专题清单是独立业务实体（E6），可以为空，也可包含本地尚未收藏的专辑，并支持事务原子重排顺序。</p>
+            </div>
+            <div id="listDetailBody" hidden>
+              <div class="pane-head list-detail-head">
+                <div>
+                  <h2 id="activeListName"></h2>
+                  <p id="activeListDesc" class="muted-text"></p>
+                </div>
+                <div class="button-row compact-row">
+                  <button class="secondary small-btn" id="showListOnWallBtn">在唱片墙展示 ↗</button>
+                  <button class="secondary small-btn" id="editListBtn">编辑清单</button>
+                  <button class="secondary small-btn danger-outline" id="deleteListBtn">删除清单</button>
+                </div>
+              </div>
+              <form id="addAlbumToListForm" class="inline-bar">
+                <select id="addAlbumToListSelect" aria-label="选择本地专辑加入清单"></select>
+                <button class="primary small-btn" type="submit">＋ 加入清单</button>
+              </form>
+              <div id="listItemsContainer" class="list-items"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 资料库管理（E2 艺人 / E3 专辑 / E4 唱片公司 / E5 歌曲作品完整 CRUD） -->
+      <section id="catalogSection" class="catalog-section" hidden aria-label="公共资料库管理">
+        <div class="tab-bar" role="tablist">
+          <button class="filter active" data-catalog-tab="albums" role="tab">E3 专辑管理</button>
+          <button class="filter" data-catalog-tab="artists" role="tab">E2 艺人管理</button>
+          <button class="filter" data-catalog-tab="labels" role="tab">E4 唱片公司管理</button>
+          <button class="filter" data-catalog-tab="songs" role="tab">E5 歌曲作品管理</button>
+        </div>
+        <div class="catalog-toolbar">
+          <input type="search" id="catalogSearchInput" placeholder="检索当前实体表记录…" maxlength="120">
+          <button class="primary small-btn" id="catalogCreateBtn">＋ 新增记录</button>
+        </div>
+        <div id="catalogTableWrap" class="table-wrap"></div>
+      </section>
+
+      <!-- 5. 我的排行与触发器审计日志 -->
+      <section id="rankingsSection" class="ranking-section" hidden aria-label="我的音乐排行与审计">
+        <div class="section-head"><h2>艺人收藏排行 <span id="rankingCount">0 位艺人</span></h2><span class="eyebrow">CTE DEDUPLICATED SQL</span></div>
+        <div class="ranking-toolbar">
+          <p>按收藏专辑数（同艺人多角色自动去重）、平均评分和已听数量排行。</p>
+          <label>排序方式<select id="rankingMetric"><option value="albums">收藏唱片数</option><option value="average">平均评分</option><option value="listened">已听唱片数</option></select></label>
+        </div>
         <figure id="ratingChart" class="rating-chart" aria-label="评分分布"></figure>
         <div id="artistRanking" class="ranking-list"></div>
-        <div class="section-head ranking-subhead"><h2>类别排行 <span id="genreRankingCount">0 个类别</span></h2><span class="eyebrow">GENRE CHARTS</span></div>
-        <div id="genreRanking" class="ranking-list"></div>
+
+        <div class="section-head ranking-subhead"><h2>唱片公司排行 <span id="labelRankingCount">0 家厂牌</span></h2><span class="eyebrow">RECORD LABEL CHARTS</span></div>
+        <div id="labelRanking" class="ranking-list"></div>
+
+        <div class="section-head ranking-subhead"><h2>专题清单统计 <span id="listRankingCount">0 个清单</span></h2><span class="eyebrow">ALBUM LIST CHARTS</span></div>
+        <div id="listRanking" class="ranking-list"></div>
+
+        <div class="section-head ranking-subhead"><h2>收藏变更审计日志 <span id="historyCount">0 条记录</span></h2><span class="eyebrow">TRIGGER · COLLECTION_HISTORY</span></div>
+        <div id="historyTableWrap" class="table-wrap"></div>
       </section>
+
+      <!-- 6. 范围筛选 -->
       <section id="filterSection" class="filter-section" hidden aria-label="范围筛选">
-        <div class="section-head"><h2>范围筛选 <span id="filterResultCount">0 张</span></h2><span class="eyebrow">FILTER YOUR COLLECTION</span></div>
+        <div class="section-head">
+          <h2>范围筛选 <span id="filterResultCount">0 张</span></h2>
+          <button class="secondary small-btn" id="showRangeOnWallBtn">将结果送入唱片墙 ↗</button>
+        </div>
         <div class="range-panel">
-          <div class="range-heading"><div><strong>我的评分范围</strong><span>拖动滑块选择要展示的分数</span></div><output id="filterRatingSummary">全部评分</output></div>
+          <div class="range-heading"><div><strong>我的评分范围</strong><span>拖动双滑块选择 MySQL 评分区间</span></div><output id="filterRatingSummary">全部评分</output></div>
           <div class="dual-range"><div class="range-track"></div><input id="filterMinRating" type="range" min="0" max="10" step="0.5" value="0" aria-label="最低评分"><input id="filterMaxRating" type="range" min="0" max="10" step="0.5" value="10" aria-label="最高评分"></div>
           <div class="range-scale"><span>0 分</span><span>5 分</span><span>10 分</span></div>
           <label class="unrated-toggle"><input id="filterIncludeUnrated" type="checkbox" checked> 包含未评分唱片</label>
         </div>
         <div class="filter-panel-row">
-          <label>聆听状态<select id="panelStatusFilter"><option value="all">全部状态</option><option value="listened">听过</option><option value="wanted">想听</option></select></label>
+          <label>聆听状态<select id="panelStatusFilter"><option value="all">全部状态</option><option value="listened">听过</option><option value="wish">想听</option></select></label>
           <label>艺人<select id="panelArtistFilter"><option value="">所有艺人</option></select></label>
-          <label>类别<select id="panelGenreFilter"><option value="">所有类别</option></select></label>
-          <label class="panel-query">关键词<input id="panelQueryFilter" type="search" placeholder="专辑、艺人或简评" maxlength="120"></label>
+          <label>唱片公司<select id="panelLabelFilter"><option value="">所有厂牌</option></select></label>
+          <label>专题清单<select id="panelListFilter"><option value="">全部清单</option></select></label>
+          <label>起始年<input type="number" id="panelYearFrom" min="1000" max="2100" placeholder="如 1990" class="year-input"></label>
+          <label>截止年<input type="number" id="panelYearTo" min="1000" max="2100" placeholder="如 2026" class="year-input"></label>
+          <label class="panel-query">关键词<input id="panelQueryFilter" type="search" placeholder="专辑、艺人、厂牌或评论" maxlength="120"></label>
           <button class="text-btn" id="resetPanelFiltersBtn">重置范围</button>
         </div>
         <div class="grid" id="filterGrid" aria-live="polite"></div>
       </section>
+
+      <!-- 7. 主唱片库 / 发现与导入网格 -->
       <section id="librarySection" aria-label="唱片库">
+        <div id="discoverModeBar" class="tab-bar" hidden>
+          <button class="filter active" data-discover-mode="external">外部音乐源检索与事务导入（MusicBrainz + Apple）</button>
+          <button class="filter" data-discover-mode="local">共享本地曲库（MySQL album 表）</button>
+        </div>
         <div class="library-tools">
           <form class="search-form" id="searchForm" role="search">
             <label for="searchInput" class="sr-only">搜索唱片或艺人</label>
-            <div class="search-wrap"><input id="searchInput" type="search" maxlength="120" placeholder="筛选我的唱片、艺人…" autocomplete="off"><span aria-hidden="true">⌕</span></div>
+            <div class="search-wrap"><input id="searchInput" type="search" maxlength="120" placeholder="筛选我的唱片、艺人、厂牌或评论…" autocomplete="off"><span aria-hidden="true">⌕</span></div>
             <select id="searchField" aria-label="搜索范围" hidden><option value="all">综合</option><option value="title">专辑名称</option><option value="artist">艺人</option></select>
             <select id="searchKind" aria-label="发行类型" hidden><option value="studio">录音室专辑</option><option value="all">全部发行（含现场、单曲）</option></select>
             <button class="primary" id="searchBtn" type="submit" hidden>搜索</button>
           </form>
-          <button class="secondary" id="showFilteredWallBtn">展示筛选结果 ↗</button><select id="sortSelect" aria-label="唱片排序"><option value="recent">最近添加</option><option value="title">专辑名称</option><option value="rating">我的评分</option></select>
+          <button class="secondary" id="showFilteredWallBtn">展示筛选结果 ↗</button>
+          <select id="sortSelect" aria-label="唱片排序">
+            <option value="recent">最近添加</option>
+            <option value="rating">我的评分</option>
+            <option value="year">首发年份</option>
+            <option value="title">专辑名称</option>
+          </select>
         </div>
         <div class="filter-row" id="filterRow">
           <button class="filter active" data-status="all" aria-pressed="true">全部</button>
           <button class="filter" data-status="listened" aria-pressed="false">听过</button>
-          <button class="filter" data-status="wanted" aria-pressed="false">想听</button>
+          <button class="filter" data-status="wish" aria-pressed="false">想听</button>
           <select id="artistFilter" aria-label="按艺人筛选"><option value="">所有艺人</option></select>
-          <select id="genreFilter" aria-label="按类别筛选"><option value="">所有类别</option></select>
+          <select id="labelFilter" aria-label="按唱片公司筛选"><option value="">所有厂牌</option></select>
+          <select id="listFilter" aria-label="按专题清单筛选"><option value="">全部清单</option></select>
           <select id="ratingFilter" aria-label="收藏最低评分"><option value="">全部评分</option></select>
+          <input type="number" id="yearFromFilter" class="year-input inline-year" min="1000" max="2100" placeholder="起始年" aria-label="起始年份">
+          <input type="number" id="yearToFilter" class="year-input inline-year" min="1000" max="2100" placeholder="截止年" aria-label="截止年份">
         </div>
-        <div class="section-head"><h2 id="sectionTitle">唱片库 <span id="resultCount">0 张</span></h2><span class="eyebrow" id="libraryCaption">PERSONAL COLLECTION</span></div>
+        <div class="section-head"><h2 id="sectionTitle">唱片库 <span id="resultCount">0 张</span></h2><span class="eyebrow" id="libraryCaption">MYSQL NATIVE SQL</span></div>
         <div class="grid" id="albumGrid" aria-live="polite"></div>
         <div class="pagination" id="pagination" hidden><button class="secondary" id="loadMoreBtn">加载更多</button></div>
       </section>
-      <footer class="page-footer"><span>COLLECT SOUNDS. KEEP MEMORIES.</span><span>元数据 <a href="https://musicbrainz.org/" target="_blank" rel="noreferrer">MusicBrainz</a> / Apple Music · 封面 Cover Art Archive / Apple Music / 网易云音乐</span></footer>
+
+      <footer class="page-footer">
+        <span>ALBUM WALL · MYSQL 8.4 NATIVE SQL · 6 ENTITIES / 11 TABLES</span>
+        <span>外部元数据 <a href="https://musicbrainz.org/" target="_blank" rel="noreferrer">MusicBrainz</a> / Apple Music · 封面 Cover Art Archive / Apple / 网易云</span>
+      </footer>
     </main>
   </div>
+
   <div class="toast" id="toast" role="status"></div>
-  <dialog id="albumDialog" class="modal" aria-labelledby="albumHeading">
+
+  <!-- 专辑详情弹窗：Tab 1 个人收藏与曲目预览 / Tab 2 资料与曲目维护 -->
+  <dialog id="albumDialog" class="modal wide-modal" aria-labelledby="albumHeading">
     <button class="icon-btn modal-close" data-close="albumDialog" aria-label="关闭唱片详情">×</button>
-    <form id="recordForm">
-      <div class="detail">
-        <div><img id="detailCover" class="detail-cover" src="./cover-placeholder.svg" alt=""><a id="sourceLink" class="source-link" target="_blank" rel="noreferrer">在 MusicBrainz 查看 ↗</a></div>
-        <div><div class="eyebrow" id="detailMeta"></div><h2 id="albumHeading"></h2><div class="detail-artist" id="detailArtist"></div><div id="detailGenres"></div>
-          <label class="detail-label" for="statusInput">聆听状态</label><select id="statusInput"><option value="wanted">想听</option><option value="listened">听过</option></select>
-          <div class="form-two"><div><label class="detail-label" for="ratingInput">我的评分 · 10 分制</label><div class="detail-rating"><div class="rating-slider"><input id="ratingInput" type="range" min="0" max="10" step="0.5" value="0" aria-describedby="ratingPreview"><output id="ratingPreview">未评分</output></div><button type="button" class="clear-rating" id="clearRatingBtn">清除评分</button></div></div><div><label class="detail-label" for="categoryInput">个人分类</label><input id="categoryInput" maxlength="100" list="categories" placeholder="如：摇滚、爵士"><datalist id="categories"><option value="摇滚"></option><option value="流行"></option><option value="爵士"></option><option value="电子"></option><option value="民谣"></option><option value="古典"></option></datalist></div></div>
-        </div>
+    <div class="detail-top">
+      <div>
+        <img id="detailCover" class="detail-cover" src="./cover-placeholder.svg" alt="">
+        <a id="sourceLink" class="source-link" target="_blank" rel="noreferrer" hidden>查看外部来源 ↗</a>
       </div>
-      <label class="detail-label" for="noteInput">这一张，留下了什么？</label><textarea class="note" id="noteInput" rows="3" maxlength="5000" placeholder="写下此刻的感受，下次重听时再见。"></textarea>
-      <p class="form-error" id="recordError" role="alert" hidden></p>
-      <div class="modal-actions"><button type="button" class="text-btn danger" id="removeBtn">移出唱片墙</button><button type="button" class="secondary" data-close="albumDialog">取消</button><button class="primary" type="submit">保存记录</button></div>
+      <div class="detail-info">
+        <div class="eyebrow" id="detailMeta"></div>
+        <h2 id="albumHeading"></h2>
+        <div class="detail-artist" id="detailArtist"></div>
+        <div class="badge-group" id="detailLabels"></div>
+        <p id="detailDescription" class="muted-text"></p>
+      </div>
+    </div>
+
+    <div class="tab-bar modal-tabs">
+      <button type="button" class="filter active" data-detail-tab="collection">个人收藏与曲目清单</button>
+      <button type="button" class="filter" data-detail-tab="manage" id="detailManageTabBtn">专辑 / 艺人 / 厂牌 / 曲目维护</button>
+    </div>
+
+    <!-- Tab 1: 个人收藏 & 曲目清单 & 加入专题清单 -->
+    <div id="detailTabCollection">
+      <form id="recordForm">
+        <div class="form-two">
+          <div>
+            <label class="detail-label" for="statusInput">聆听状态（sp_set_collection）</label>
+            <select id="statusInput">
+              <option value="wish">想听（wish · 不可评分）</option>
+              <option value="listened">听过（listened · 可评分）</option>
+            </select>
+          </div>
+          <div>
+            <label class="detail-label" for="ratingInput">我的评分 · 0–10 分（0.5 步进）</label>
+            <div class="detail-rating">
+              <div class="rating-slider">
+                <input id="ratingInput" type="range" min="0" max="10" step="0.5" value="0" aria-describedby="ratingPreview">
+                <output id="ratingPreview">未评分</output>
+              </div>
+              <button type="button" class="clear-rating" id="clearRatingBtn">清除</button>
+            </div>
+            <p class="fine-print compact-hint" id="wishRatingHint" hidden>数据库约束：想听（wish）状态不可评分且听过时间为空</p>
+          </div>
+        </div>
+        <label class="detail-label" for="noteInput">个人短评（review）</label>
+        <textarea class="note" id="noteInput" rows="3" maxlength="5000" placeholder="写下此刻的感受，保存时将触发 collection_history 审计快照。"></textarea>
+        <p class="fine-print compact-hint" id="listenedAtHint"></p>
+        <p class="form-error" id="recordError" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="text-btn danger" id="removeBtn" hidden>移出我的收藏</button>
+          <button type="button" class="secondary" data-close="albumDialog">关闭</button>
+          <button class="primary" type="submit" id="saveCollectionBtn">保存收藏记录</button>
+        </div>
+      </form>
+
+      <div class="sub-block" id="detailListAssignBlock" hidden>
+        <div class="sub-block-head"><strong>所属专题清单（E6 album_list_item）</strong></div>
+        <div id="detailCurrentLists" class="badge-group"></div>
+        <form id="detailAddToListForm" class="inline-bar">
+          <select id="detailListSelect"></select>
+          <button type="submit" class="secondary small-btn">＋ 加入所选清单</button>
+        </form>
+      </div>
+
+      <div class="sub-block" id="detailTracklistView">
+        <div class="sub-block-head"><strong>曲目清单（E5 song + album_song）</strong><span id="detailDurationText" class="muted-text"></span></div>
+        <div id="detailTracksTable"></div>
+      </div>
+    </div>
+
+    <!-- Tab 2: 维护专辑、关联艺人/厂牌与曲目 -->
+    <div id="detailTabManage" hidden>
+      <form id="editAlbumForm" class="manage-box">
+        <h4>修改专辑基本资料（UPDATE album）</h4>
+        <div class="form-two">
+          <label>专辑标题<input id="editAlbumTitle" required maxlength="300"></label>
+          <label>专辑类型
+            <select id="editAlbumType">
+              <option value="album">album（录音室专辑）</option>
+              <option value="ep">ep（迷你专辑）</option>
+              <option value="single">single（单曲）</option>
+              <option value="compilation">compilation（精选/合辑）</option>
+              <option value="other">other（其他）</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-two">
+          <label>首发年份（1000–2100）<input id="editAlbumYear" type="number" min="1000" max="2100"></label>
+          <label>封面链接（可选）<input id="editAlbumCover" type="url" placeholder="https://..."></label>
+        </div>
+        <label>简介说明<textarea id="editAlbumDesc" class="note" rows="2"></textarea></label>
+        <div class="modal-actions">
+          <button type="button" class="text-btn danger" id="deleteAlbumBtn">删除本地专辑（外键保护）</button>
+          <button type="submit" class="primary small-btn">保存专辑资料</button>
+        </div>
+      </form>
+
+      <div class="manage-box">
+        <h4>参与艺人（album_artist）</h4>
+        <div id="manageArtistsList" class="chip-list"></div>
+        <form id="addAlbumArtistForm" class="inline-bar">
+          <input id="addAlbumArtistName" placeholder="艺人名称（自动复用或新建）" required maxlength="200">
+          <input id="addAlbumArtistRole" value="primary" placeholder="角色（primary/featured/producer）" required maxlength="40" class="role-input">
+          <button type="submit" class="secondary small-btn">＋ 关联艺人</button>
+        </form>
+      </div>
+
+      <div class="manage-box">
+        <h4>发行/制作唱片公司（album_label）</h4>
+        <div id="manageLabelsList" class="chip-list"></div>
+        <form id="addAlbumLabelForm" class="inline-bar">
+          <input id="addAlbumLabelName" placeholder="唱片公司名称（自动复用或新建）" required maxlength="200">
+          <input id="addAlbumLabelRole" value="release" placeholder="角色（release/production）" required maxlength="40" class="role-input">
+          <button type="submit" class="secondary small-btn">＋ 关联厂牌</button>
+        </form>
+      </div>
+
+      <div class="manage-box">
+        <h4>曲目维护（album_song + song）</h4>
+        <div id="manageTracksList"></div>
+        <form id="addAlbumTrackForm" class="track-add-grid">
+          <input id="trackDiscInput" type="number" min="1" value="1" placeholder="碟号" aria-label="碟号" required>
+          <input id="trackNoInput" type="number" min="1" value="1" placeholder="曲序" aria-label="曲序" required>
+          <input id="trackTitleInput" placeholder="歌曲标题（新建作品或下方选已有）" maxlength="300">
+          <input id="trackDurationInput" type="number" min="0" placeholder="时长(秒)" aria-label="时长秒">
+          <input id="trackComposerInput" placeholder="作曲署名（可选）" maxlength="200">
+          <input id="trackLyricistInput" placeholder="作词署名（可选）" maxlength="200">
+          <select id="trackExistingSongSelect" aria-label="或复用已有歌曲作品"><option value="">— 新建歌曲作品（或选已有作品复用） —</option></select>
+          <button type="submit" class="primary small-btn">＋ 添加曲目</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 通用实体新增/编辑弹窗（专辑/艺人/厂牌/歌曲/专题清单） -->
+  <dialog id="entityDialog" class="modal settings-modal" aria-labelledby="entityDialogTitle">
+    <button class="icon-btn modal-close" data-close="entityDialog" aria-label="关闭表单">×</button>
+    <div class="eyebrow" id="entityDialogEyebrow">MYSQL NATIVE SQL CRUD</div>
+    <h2 id="entityDialogTitle">新增记录</h2>
+    <form id="entityForm">
+      <div id="entityFormFields" class="cloud-form"></div>
+      <p class="form-error" id="entityFormError" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" data-close="entityDialog">取消</button>
+        <button type="submit" class="primary">提交保存</button>
+      </div>
     </form>
   </dialog>
-  <dialog id="settingsDialog" class="modal settings-modal" aria-labelledby="settingsHeading">
-    <button class="icon-btn modal-close" data-close="settingsDialog" aria-label="关闭数据与同步">×</button>
-    <div class="eyebrow">YOUR MUSIC, YOUR DATA</div><h2 id="settingsHeading">数据与同步</h2>
-    <div class="settings-block"><h3><span class="status-dot"></span>本地收藏</h3><p id="localStorageDescription">收藏和聆听记录保存在当前浏览器。清理网站数据会删除本地收藏，建议定期导出备份。</p><p id="storageStatus" class="fine-print"></p><div class="button-row"><button class="primary" id="exportBtn">导出 JSON 备份</button><button class="secondary" id="importBtn">导入备份</button><button class="secondary" id="snapshotBtn">立即创建快照</button><input id="importInput" type="file" accept=".json,application/json" hidden></div><p class="fine-print">导入时合并收藏，同一唱片保留更新的记录（含删除记录）。</p></div>
-    <div class="settings-block"><h3>Supabase 云数据库 <span class="tag">可选</span></h3><p>填入你自己的 Supabase 项目地址和 anon key。应用使用匿名登录，不读取或保存 Supabase 密码；点击“同步收藏”才会上传本地唱片记录。</p><div class="cloud-form"><label>项目 URL<input id="supabaseUrl" type="url" placeholder="https://xxxx.supabase.co" autocomplete="off"></label><label>anon key<input id="supabaseKey" type="password" placeholder="eyJ…" autocomplete="off"></label></div><p id="supabaseStatus" class="fine-print">未配置云端数据库；本地收藏和 JSON 备份仍然可用。</p><div class="button-row"><button class="secondary" id="connectCloudBtn">连接云端</button><button class="primary" id="syncCloudBtn" disabled>同步收藏</button></div><p class="fine-print">首次使用前，在 Supabase SQL Editor 执行项目内 <code>supabase/migrations/001_library.sql</code>，并在 Authentication → Providers 开启 Anonymous。</p></div>
-    <div class="settings-block"><h3>云同步文件夹 <span class="tag">OneDrive / Dropbox</span></h3><p id="cloudStatus">选择一个已经由 OneDrive、Dropbox 或坚果云同步的文件夹，唱片墙会自动保存一份副本。应用不会接触你的云端账号密码。</p><div class="button-row"><button class="secondary" id="chooseSyncBtn">选择同步文件夹</button></div></div>
-    <div class="settings-block"><h3>关于唱片信息</h3><p>元数据来自 MusicBrainz 与 Apple Music 公开目录；新发行会由 Apple Music 补齐。封面由 Cover Art Archive、Apple Music 与网易云音乐补全，支持简繁体、空格、大小写、艺人别名及常见版本名称匹配。无法匹配时显示黑胶占位图。封面仅供个人收藏展示使用。</p></div>
+
+  <!-- 登录 / 注册弹窗（E1 app_user） -->
+  <dialog id="authDialog" class="modal settings-modal" aria-labelledby="authHeading">
+    <button class="icon-btn modal-close" data-close="authDialog" aria-label="关闭登录窗口">×</button>
+    <div class="eyebrow">E1 · APP_USER AUTHENTICATION</div>
+    <h2 id="authHeading">账号登录与切换</h2>
+    <div id="authSignedInBox" class="settings-block" hidden>
+      <p>当前已登录为 <strong id="authCurrentName"></strong>（用户 ID：<code id="authCurrentId"></code>）。每个用户的个人收藏、专题清单与审计日志在数据库与服务端严格隔离。</p>
+      <div class="button-row">
+        <button type="button" class="secondary" id="logoutBtn">退出当前账号</button>
+      </div>
+    </div>
+    <div class="tab-bar">
+      <button type="button" class="filter active" data-auth-mode="login">登录账号</button>
+      <button type="button" class="filter" data-auth-mode="register">注册新账号</button>
+    </div>
+    <form id="authForm" class="cloud-form">
+      <label>用户名<input id="authUsername" required minlength="2" maxlength="64" placeholder="如：demo_zhou"></label>
+      <label>密码<input id="authPassword" type="password" required minlength="4" maxlength="128" placeholder="演示账号密码为 albumwall"></label>
+      <p class="form-error" id="authError" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" data-close="authDialog">取消</button>
+        <button type="submit" class="primary" id="authSubmitBtn">立即登录</button>
+      </div>
+    </form>
+    <div class="settings-block">
+      <h3>快速填充演示账号（密码：<code>albumwall</code>）</h3>
+      <div class="button-row">
+        <button type="button" class="secondary small-btn" data-demo-user="demo_zhou">demo_zhou（周）</button>
+        <button type="button" class="secondary small-btn" data-demo-user="demo_sun">demo_sun（孙）</button>
+        <button type="button" class="secondary small-btn" data-demo-user="demo_zeng">demo_zeng（曾）</button>
+      </div>
+    </div>
   </dialog>
+
+  <!-- 数据库状态与备份导入导出弹窗 -->
+  <dialog id="settingsDialog" class="modal settings-modal" aria-labelledby="settingsHeading">
+    <button class="icon-btn modal-close" data-close="settingsDialog" aria-label="关闭数据库与备份">×</button>
+    <div class="eyebrow">MYSQL 8.4 · NATIVE SQL · ZERO ORM</div>
+    <h2 id="settingsHeading">数据库状态与备份</h2>
+    <div class="settings-block">
+      <h3><span class="status-dot"></span>MySQL 8.4 关系数据库概览</h3>
+      <p id="dbSummaryText">正在查询数据库状态…</p>
+      <div id="dbTableCounts" class="table-count-grid"></div>
+    </div>
+    <div class="settings-block">
+      <h3>JSON 备份导入 / 导出（事务原子写入 MySQL）</h3>
+      <p>支持将旧版 <code>backups/album-wall.json</code>（170 张真实收藏唱片）在单个事务内规范化拆分并导入当前登录用户的 MySQL 关系表（<code>artist</code> / <code>album</code> / <code>album_artist</code> / <code>collection_record</code>）。</p>
+      <div class="button-row wrap-row">
+        <button class="primary small-btn" id="importBuiltinBtn">一键导入内置 170 张唱片备份</button>
+        <button class="secondary small-btn" id="importBtn">导入本地 JSON 备份</button>
+        <button class="secondary small-btn" id="exportBtn">导出当前用户 JSON</button>
+        <input id="importInput" type="file" accept=".json,application/json" hidden>
+      </div>
+    </div>
+    <div class="settings-block">
+      <h3>数据库架构要点</h3>
+      <p>6 个独立业务实体（<code>app_user</code> / <code>artist</code> / <code>album</code> / <code>record_label</code> / <code>song</code> / <code>album_list</code>）+ 5 张多对多联系表（共 11 张业务表）+ 1 张触发器审计表（<code>collection_history</code>），满足 3NF；全部建表、视图、索引、触发器、存储过程与 CRUD 均由原生 SQL 实现。</p>
+    </div>
+  </dialog>
+
   <noscript>唱片墙需要启用 JavaScript 才能检索和保存收藏。</noscript>
 </body>
 </html>

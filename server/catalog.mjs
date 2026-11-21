@@ -34,6 +34,21 @@ export function createCatalog({ musicBrainz, apple }) {
         total: Math.max(combined.length, Number(mb.total || 0) + extraCount),
         results: combined.slice(args.offset, args.offset + args.limit)
       };
+    },
+    async lookupDetails(album, { signal } = {}) {
+      if (!album) return null;
+      try {
+        if (album.source === 'musicbrainz' && typeof musicBrainz.lookupReleaseGroup === 'function') {
+          return await musicBrainz.lookupReleaseGroup(album.id, { signal });
+        }
+        if (album.source === 'apple' && typeof apple.lookupAlbumDetails === 'function') {
+          const match = /^apple-(TW|HK|US|GB)-(\d{1,20})$/.exec(String(album.id || ''));
+          if (match) return await apple.lookupAlbumDetails(match[1], match[2], { signal });
+        }
+      } catch {
+        // Fallback cleanly to search-level metadata when external detail lookup is slow/rate-limited.
+      }
+      return null;
     }
   };
 }

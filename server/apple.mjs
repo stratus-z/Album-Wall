@@ -77,5 +77,58 @@ export function createAppleCatalog({ fetchImpl = fetch, cacheDir,
     }, signal);
   }
 
-  return { search, getCover: covers.getApple };
+  async function lookupAlbumDetails(country, collectionId, { signal } = {}) {
+    if (!['TW', 'HK', 'US', 'GB'].includes(country) || !/^\d{1,20}$/.test(String(collectionId || ''))) {
+      return null;
+    }
+    const params = new URLSearchParams({
+      id: String(collectionId),
+      entity: 'song',
+      country,
+      lang: ['TW', 'HK'].includes(country) ? 'zh_tw' : 'en_us'
+    });
+    const response = await fetchImpl('https://itunes.apple.com/lookup?' + params, {
+      headers: { 'User-Agent': 'AlbumWall/2.0.0' },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000)
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    const data = await response.json();
+    const items = Array.isArray(data?.results) ? data.results : [];
+    const collection = items.find(i => i.wrapperType === 'collection');
+    if (!collection) return null;
+    const base = normalizeAppleAlbum(collection, country);
+
+    const labels = [];
+    const copyrightRaw = String(collection.copyright || '').trim();
+    const cleanedLabel = copyrightRaw
+      .replace(/^[℗©\s]+/u, '')
+      .replace(/^\d{4}\s+/, '')
+      .replace(/,?\s*all rights reserved\.?$/i, '')
+      .trim();
+    if (cleanedLabel && cleanedLabel.length <= 200) {
+      labels.push({ name: cleanedLabel, label_role: 'release' });
+    }
+
+    const tracks = items
+      .filter(i => i.wrapperType === 'track' && i.trackName)
+      .map((t, idx) => ({
+        disc_no: Number(t.discNumber) > 0 ? Number(t.discNumber) : 1,
+        track_no: Number(t.trackNumber) > 0 ? Number(t.trackNumber) : idx + 1,
+        title: t.trackName,
+        duration_sec: Number(t.trackTimeMillis) > 0 ? Math.round(Number(t.trackTimeMillis) / 1000) : null
+      }));
+
+    return {
+      ...base,
+      external_source: 'apple',
+      external_id: base.id,
+      labels,
+      tracks
+    };
+  }
+
+  return { search, getCover: covers.getApple, lookupAlbumDetails };
 }

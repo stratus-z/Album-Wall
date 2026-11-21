@@ -372,17 +372,109 @@ body { background: var(--paper); }
 .empty { border-radius: 4px; }
 
 @media (min-width: 721px) {
-  .sidebar { width: 78px; padding: 22px 12px; align-items: center; }
-  .main { width: calc(100% - 78px); }
-  .brand { margin: 0 0 28px; }
-  .brand > span:not(.brand-mark) { display: none; }
-  .nav-caption { display: none !important; }
-  .nav { gap: 7px; }
-  .nav button { width: 46px; height: 46px; padding: 0; justify-content: center; }
-  .nav button > span:not(.nav-symbol) { display: none; }
-  .nav-symbol { font-size: 22px; }
-  .sidebar-bottom { display: none; }
-  .local-badge { font-size: 0; }
-  #settingsBtn { width: 36px; height: 36px; padding: 0; font-size: 0; }
-  #settingsBtn::before { content: '⚙'; font-size: 17px; }
+  .sidebar { width: 210px; padding: 22px 14px; align-items: stretch; }
+  .main { width: calc(100% - 210px); }
+  .brand { margin: 0 6px 24px; }
+  .nav { gap: 4px; }
+  .nav button { padding: 9px 11px; justify-content: flex-start; gap: 10px; font-size: 13px; }
+  .nav-symbol { font-size: 17px; width: 20px; }
+  .sidebar-bottom { display: block; }
+  .sidebar-note, .profile { display: flex; }
+  .sidebar-note { display: block; padding: 14px 8px; font-size: 11px; line-height: 1.6; }
+  .nav-caption { display: block; margin: 0 8px 12px; }
+}
+
+/* MySQL 8.4 Relational App Extensions */
+.db-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; font: 11px 'Consolas', monospace; color: var(--moss-dark); background: #eef3ef; }
+.db-pill i { width: 7px; height: 7px; border-radius: 50%; background: #3c8c5c; display: inline-block; }
+.db-pill.offline { background: #fbede5; color: #8e5145; border-color: #d7b5a9; }
+.db-pill.offline i { background: #c25b48; }
+.user-btn { font-weight: 500; }
+.hero-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.small-btn { padding: 7px 12px; font-size: 12px; }
+.danger-outline { color: #ac5f50; border-color: #debdb6; }
+.danger-outline:hover { background: #fbede5; }
+.center-row { justify-content: center; }
+.wrap-row { flex-wrap: wrap; }
+.compact-row { margin-top: 0; }
+.muted-text { color: var(--muted); font-size: 12px; margin: 4px 0 0; line-height: 1.6; }
+.compact-hint { margin-top: 6px; }
+.year-input { width: 88px; }
+.inline-year { padding: 6px 8px; font-size: 11px; border: 1px solid var(--line); background: var(--card); }
+
+.tab-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+.modal-tabs { margin: 18px 0 14px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.wide-modal { width: min(780px, calc(100% - 24px)); }
+.detail-top { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 22px; padding-top: 6px; }
+.detail-info h2 { font: 700 24px/1.15 Georgia, 'Songti SC', serif; margin: 4px 32px 6px 0; overflow-wrap: anywhere; }
+.badge-group { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.badge-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 4px; background: #edf1ec; color: var(--moss-dark); font-size: 11px; }
+.badge-pill.subtle { background: #f1f2f0; color: var(--muted); }
+.badge-pill button { background: none; color: #ac5f50; padding: 0 2px; font-size: 13px; line-height: 1; }
+
+.sub-block { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; }
+.sub-block-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 13px; }
+.inline-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.inline-bar input, .inline-bar select { flex: 1 1 160px; }
+.inline-bar .role-input { flex: 0 1 150px; }
+
+.manage-box { border: 1px solid var(--line); border-radius: 6px; padding: 14px; margin-bottom: 14px; background: #fafbf9; }
+.manage-box h4 { margin: 0 0 10px; font-size: 13px; color: var(--moss-dark); }
+.manage-box label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+.chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.track-add-grid { display: grid; grid-template-columns: 70px 70px 1fr 90px; gap: 8px; margin-top: 10px; }
+.track-add-grid #trackComposerInput, .track-add-grid #trackLyricistInput { grid-column: span 2; }
+.track-add-grid #trackExistingSongSelect { grid-column: span 3; }
+
+/* Lists split view */
+.split-layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 20px; align-items: start; }
+.list-sidebar-pane, .list-detail-pane { border: 1px solid var(--line); border-radius: 6px; background: var(--card); padding: 16px; }
+.pane-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.pane-head h2 { margin: 0; font-size: 16px; }
+.pane-head h2 span { color: var(--muted); font-size: 12px; font-weight: 400; margin-left: 6px; }
+.list-cards { display: flex; flex-direction: column; gap: 8px; }
+.list-card { width: 100%; text-align: left; padding: 11px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fbfcf9; display: flex; flex-direction: column; gap: 4px; color: var(--ink); }
+.list-card:hover { background: #eef3ee; }
+.list-card.active { background: #e6efe9; border-color: var(--moss); }
+.list-card strong { font-size: 13px; }
+.list-card span { font-size: 11px; color: var(--muted); }
+.list-items { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.list-item-row { display: grid; grid-template-columns: 36px 48px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fbfcf9; }
+.list-order-num { font: 600 13px 'Consolas', monospace; color: var(--moss); text-align: center; }
+.list-item-thumb { width: 48px; height: 48px; object-fit: cover; border-radius: 3px; border: 1px solid var(--line); cursor: pointer; }
+.list-item-meta strong { display: block; font-size: 13px; cursor: pointer; }
+.list-item-meta strong:hover { color: var(--moss); }
+.list-item-meta span { font-size: 11px; color: var(--muted); }
+.list-item-actions { display: flex; gap: 4px; align-items: center; }
+
+/* Tables for Catalog CRUD, Tracklists, Audit History */
+.catalog-toolbar { display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.catalog-toolbar input { flex: 1; max-width: 380px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
+.data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.data-table th, .data-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+.data-table th { background: #f3f5f2; color: var(--muted); font-weight: 600; font-size: 11px; white-space: nowrap; }
+.data-table tr:last-child td { border-bottom: 0; }
+.data-table tr:hover td { background: #f8faf8; }
+.row-actions { display: flex; gap: 6px; white-space: nowrap; }
+.op-badge { display: inline-block; padding: 2px 7px; border-radius: 4px; font: 600 10px 'Consolas', monospace; }
+.op-INSERT { background: #e3f1e8; color: #225c3c; }
+.op-UPDATE { background: #f5eedb; color: #7a5a18; }
+.op-DELETE { background: #f8e5e1; color: #9c3e2e; }
+.json-diff { font: 11px 'Consolas', monospace; color: var(--muted); max-width: 360px; overflow-wrap: anywhere; }
+
+.table-count-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.table-count-cell { padding: 8px 10px; border: 1px solid var(--line); border-radius: 5px; background: #f8faf8; display: flex; justify-content: space-between; font-size: 11px; }
+.table-count-cell code { font-size: 10px; }
+.table-count-cell strong { font-family: 'Consolas', monospace; color: var(--moss-dark); }
+
+.welcome-copy p { display: block !important; max-width: 440px; }
+.hero #pageDescription { display: block; margin-top: 6px; }
+
+@media (max-width: 900px) {
+  .split-layout { grid-template-columns: 1fr; }
+  .detail-top { grid-template-columns: 110px 1fr; }
+  .track-add-grid { grid-template-columns: 1fr 1fr; }
+  .track-add-grid #trackExistingSongSelect { grid-column: span 2; }
+  .table-count-grid { grid-template-columns: repeat(2, 1fr); }
 }

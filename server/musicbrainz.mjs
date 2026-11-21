@@ -144,5 +144,90 @@ export function createMusicBrainz({
       return value;
     }, signal), args.signal);
   }
-  return { search };
+
+  async function mbJson(url, signal) {
+    return run(async () => {
+      await waitForRequest(lastStarted + intervalMs - Date.now(), signal);
+      signal?.throwIfAborted();
+      lastStarted = Date.now();
+      const response = await fetchImpl(url, {
+        headers: { Accept: 'application/json', 'User-Agent': userAgent },
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000)
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new ApiError(response.status === 429 || response.status === 503 ? 503 : 502, 'MusicBrainz 详情获取失败');
+      }
+      return response.json();
+    }, signal);
+  }
+
+  // Pick a single representative official release for a logical album (release-group)
+  // so track ordering never mixes regional/remastered editions.
+  async function lookupReleaseGroup(id, { signal } = {}) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''))) {
+      throw new ApiError(400, '无效的 MusicBrainz Release-Group ID');
+    }
+    const rg = await mbJson(
+      new URL(`https://musicbrainz.org/ws/2/release-group/${encodeURIComponent(id)}?inc=releases+artists&fmt=json`),
+      signal
+    );
+    const releases = Array.isArray(rg.releases) ? rg.releases : [];
+    const official = releases.filter(r => r.status === 'Official');
+    const pool = official.length ? official : releases;
+    const representative = pool.slice().sort((a, b) => String(a.date || '9999').localeCompare(String(b.date || '9999')))[0];
+
+    const labels = [];
+    const tracks = [];
+    if (representative?.id) {
+      const rel = await mbJson(
+        new URL(`https://musicbrainz.org/ws/2/release/${encodeURIComponent(representative.id)}?inc=recordings+labels+artist-credits+work-rels&fmt=json`),
+        signal
+      );
+      const seenLabels = new Set();
+      for (const info of rel['label-info'] || []) {
+        const label = info?.label;
+        if (!label?.name || label.name === '[no label]') continue;
+        const key = label.id || label.name;
+        if (seenLabels.has(key)) continue;
+        seenLabels.add(key);
+        labels.push({
+          name: label.name,
+          country: label.country || null,
+          external_source: label.id ? 'musicbrainz' : null,
+          external_id: label.id || null,
+          label_role: 'release'
+        });
+      }
+      for (const medium of rel.media || []) {
+        const discNo = Number(medium.position) > 0 ? Number(medium.position) : 1;
+        for (const track of medium.tracks || []) {
+          const trackNo = Number(track.position) > 0 ? Number(track.position) : tracks.length + 1;
+          const rec = track.recording || {};
+          const workRel = (rec.relations || []).find(r => r.type === 'performance' && r.work?.id);
+          const lengthMs = Number(track.length || rec.length || 0);
+          tracks.push({
+            disc_no: discNo,
+            track_no: trackNo,
+            title: track.title || rec.title || `Track ${trackNo}`,
+            duration_sec: lengthMs > 0 ? Math.round(lengthMs / 1000) : null,
+            language: workRel?.work?.language || null,
+            work_external_source: workRel?.work?.id ? 'musicbrainz-work' : null,
+            work_external_id: workRel?.work?.id || null
+          });
+        }
+      }
+    }
+
+    const base = normalizeReleaseGroup(rg);
+    return {
+      ...base,
+      external_source: 'musicbrainz',
+      external_id: rg.id,
+      labels,
+      tracks
+    };
+  }
+
+  return { search, lookupReleaseGroup };
 }
