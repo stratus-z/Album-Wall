@@ -76,33 +76,35 @@ function cleanRating(value) {
   return Math.round(num * 10) / 10;
 }
 
-function safeJsonParse(value) {
-  if (value === null || value === undefined) return null;
-  if (typeof value === 'object') return value;
-  try { return JSON.parse(value); } catch { return value; }
-}
-
 // ============================================================================
-// E2: 艺人 Artist CRUD（原生 SQL）
+// E2: 艺人 Artist CRUD（PostgreSQL 原生 SQL）
 // ============================================================================
 
 export async function listArtists(db, { q = '', limit = 200 } = {}) {
   const term = String(q || '').trim();
   const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
-  const where = term
-    ? 'WHERE ar.primary_name LIKE ? OR ar.local_name LIKE ? OR ar.sort_name LIKE ?'
-    : '';
-  const params = term ? [`%${term}%`, `%${term}%`, `%${term}%`, safeLimit] : [safeLimit];
+  if (term) {
+    return db.query(
+      `SELECT
+         ar.artist_id, ar.primary_name, ar.local_name, ar.sort_name, ar.country,
+         ar.external_source, ar.external_id, ar.created_at, ar.updated_at,
+         (SELECT COUNT(DISTINCT aa.album_id) FROM album_artist aa WHERE aa.artist_id = ar.artist_id) AS album_count
+       FROM artist ar
+       WHERE ar.primary_name ILIKE $1 OR COALESCE(ar.local_name, '') ILIKE $1 OR COALESCE(ar.sort_name, '') ILIKE $1
+       ORDER BY album_count DESC, ar.primary_name ASC
+       LIMIT $2`,
+      [`%${term}%`, safeLimit]
+    );
+  }
   return db.query(
     `SELECT
        ar.artist_id, ar.primary_name, ar.local_name, ar.sort_name, ar.country,
        ar.external_source, ar.external_id, ar.created_at, ar.updated_at,
        (SELECT COUNT(DISTINCT aa.album_id) FROM album_artist aa WHERE aa.artist_id = ar.artist_id) AS album_count
      FROM artist ar
-     ${where}
      ORDER BY album_count DESC, ar.primary_name ASC
-     LIMIT ?`,
-    params
+     LIMIT $1`,
+    [safeLimit]
   );
 }
 
@@ -111,7 +113,7 @@ export async function getArtistDetail(db, artistId) {
   const artist = await db.queryOne(
     `SELECT artist_id, primary_name, local_name, sort_name, country,
             external_source, external_id, created_at, updated_at
-     FROM artist WHERE artist_id = ?`,
+     FROM artist WHERE artist_id = $1`,
     [id]
   );
   if (!artist) throw new ApiError(404, '艺人不存在');
@@ -120,8 +122,8 @@ export async function getArtistDetail(db, artistId) {
             a.external_source, a.external_id, aa.role
      FROM album_artist aa
      JOIN album a ON a.album_id = aa.album_id
-     WHERE aa.artist_id = ?
-     ORDER BY a.first_release_year DESC, a.album_id ASC`,
+     WHERE aa.artist_id = $1
+     ORDER BY a.first_release_year DESC NULLS LAST, a.album_id ASC`,
     [id]
   );
   return { ...artist, albums };
@@ -133,12 +135,13 @@ export async function createArtist(db, body) {
   const sort_name = cleanStr(body?.sort_name, 200);
   const country = cleanCountry(body?.country);
   const { external_source, external_id } = cleanExternalPair(body?.external_source, body?.external_id);
-  const res = await db.execute(
+  const created = await db.queryOne(
     `INSERT INTO artist (primary_name, local_name, sort_name, country, external_source, external_id)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING artist_id`,
     [primary_name, local_name, sort_name, country, external_source, external_id]
   );
-  return getArtistDetail(db, res.insertId);
+  return getArtistDetail(db, created.artist_id);
 }
 
 export async function updateArtist(db, artistId, body) {
@@ -149,40 +152,50 @@ export async function updateArtist(db, artistId, body) {
   const country = cleanCountry(body?.country);
   const res = await db.execute(
     `UPDATE artist
-     SET primary_name = ?, local_name = ?, sort_name = ?, country = ?
-     WHERE artist_id = ?`,
+     SET primary_name = $1, local_name = $2, sort_name = $3, country = $4
+     WHERE artist_id = $5`,
     [primary_name, local_name, sort_name, country, id]
   );
-  if (res.affectedRows === 0) throw new ApiError(404, '艺人不存在');
+  if (res.rowCount === 0) throw new ApiError(404, '艺人不存在');
   return getArtistDetail(db, id);
 }
 
 export async function deleteArtist(db, artistId) {
   const id = cleanPositiveInt(artistId, '艺人 ID');
-  const res = await db.execute('DELETE FROM artist WHERE artist_id = ?', [id]);
-  if (res.affectedRows === 0) throw new ApiError(404, '艺人不存在');
+  const res = await db.execute('DELETE FROM artist WHERE artist_id = $1', [id]);
+  if (res.rowCount === 0) throw new ApiError(404, '艺人不存在');
   return { deleted: true, artist_id: id };
 }
 
 // ============================================================================
-// E4: 唱片公司 RecordLabel CRUD（原生 SQL）
+// E4: 唱片公司 RecordLabel CRUD（PostgreSQL 原生 SQL）
 // ============================================================================
 
 export async function listLabels(db, { q = '', limit = 200 } = {}) {
   const term = String(q || '').trim();
   const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
-  const where = term ? 'WHERE rl.name LIKE ? OR rl.country LIKE ?' : '';
-  const params = term ? [`%${term}%`, `%${term}%`, safeLimit] : [safeLimit];
+  if (term) {
+    return db.query(
+      `SELECT
+         rl.label_id, rl.name, rl.country, rl.website,
+         rl.external_source, rl.external_id, rl.created_at, rl.updated_at,
+         (SELECT COUNT(DISTINCT al.album_id) FROM album_label al WHERE al.label_id = rl.label_id) AS album_count
+       FROM record_label rl
+       WHERE rl.name ILIKE $1 OR COALESCE(rl.country, '') ILIKE $1
+       ORDER BY album_count DESC, rl.name ASC
+       LIMIT $2`,
+      [`%${term}%`, safeLimit]
+    );
+  }
   return db.query(
     `SELECT
        rl.label_id, rl.name, rl.country, rl.website,
        rl.external_source, rl.external_id, rl.created_at, rl.updated_at,
        (SELECT COUNT(DISTINCT al.album_id) FROM album_label al WHERE al.label_id = rl.label_id) AS album_count
      FROM record_label rl
-     ${where}
      ORDER BY album_count DESC, rl.name ASC
-     LIMIT ?`,
-    params
+     LIMIT $1`,
+    [safeLimit]
   );
 }
 
@@ -190,7 +203,7 @@ export async function getLabelDetail(db, labelId) {
   const id = cleanPositiveInt(labelId, '唱片公司 ID');
   const label = await db.queryOne(
     `SELECT label_id, name, country, website, external_source, external_id, created_at, updated_at
-     FROM record_label WHERE label_id = ?`,
+     FROM record_label WHERE label_id = $1`,
     [id]
   );
   if (!label) throw new ApiError(404, '唱片公司不存在');
@@ -198,8 +211,8 @@ export async function getLabelDetail(db, labelId) {
     `SELECT a.album_id, a.title, a.album_type, a.first_release_year, al.label_role
      FROM album_label al
      JOIN album a ON a.album_id = al.album_id
-     WHERE al.label_id = ?
-     ORDER BY a.first_release_year DESC, a.album_id ASC`,
+     WHERE al.label_id = $1
+     ORDER BY a.first_release_year DESC NULLS LAST, a.album_id ASC`,
     [id]
   );
   return { ...label, albums };
@@ -210,12 +223,13 @@ export async function createLabel(db, body) {
   const country = cleanCountry(body?.country);
   const website = cleanStr(body?.website, 500);
   const { external_source, external_id } = cleanExternalPair(body?.external_source, body?.external_id);
-  const res = await db.execute(
+  const created = await db.queryOne(
     `INSERT INTO record_label (name, country, website, external_source, external_id)
-     VALUES (?, ?, ?, ?, ?)`,
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING label_id`,
     [name, country, website, external_source, external_id]
   );
-  return getLabelDetail(db, res.insertId);
+  return getLabelDetail(db, created.label_id);
 }
 
 export async function updateLabel(db, labelId, body) {
@@ -224,39 +238,49 @@ export async function updateLabel(db, labelId, body) {
   const country = cleanCountry(body?.country);
   const website = cleanStr(body?.website, 500);
   const res = await db.execute(
-    `UPDATE record_label SET name = ?, country = ?, website = ? WHERE label_id = ?`,
+    'UPDATE record_label SET name = $1, country = $2, website = $3 WHERE label_id = $4',
     [name, country, website, id]
   );
-  if (res.affectedRows === 0) throw new ApiError(404, '唱片公司不存在');
+  if (res.rowCount === 0) throw new ApiError(404, '唱片公司不存在');
   return getLabelDetail(db, id);
 }
 
 export async function deleteLabel(db, labelId) {
   const id = cleanPositiveInt(labelId, '唱片公司 ID');
-  const res = await db.execute('DELETE FROM record_label WHERE label_id = ?', [id]);
-  if (res.affectedRows === 0) throw new ApiError(404, '唱片公司不存在');
+  const res = await db.execute('DELETE FROM record_label WHERE label_id = $1', [id]);
+  if (res.rowCount === 0) throw new ApiError(404, '唱片公司不存在');
   return { deleted: true, label_id: id };
 }
 
 // ============================================================================
-// E5: 歌曲作品 Song CRUD（原生 SQL）
+// E5: 歌曲作品 Song CRUD（PostgreSQL 原生 SQL）
 // ============================================================================
 
 export async function listSongs(db, { q = '', limit = 200 } = {}) {
   const term = String(q || '').trim();
   const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
-  const where = term ? 'WHERE s.title LIKE ? OR s.composer LIKE ? OR s.lyricist LIKE ?' : '';
-  const params = term ? [`%${term}%`, `%${term}%`, `%${term}%`, safeLimit] : [safeLimit];
+  if (term) {
+    return db.query(
+      `SELECT
+         s.song_id, s.title, s.composer, s.lyricist, s.language,
+         s.external_source, s.external_id, s.created_at, s.updated_at,
+         (SELECT COUNT(*) FROM album_song x WHERE x.song_id = s.song_id) AS appearance_count
+       FROM song s
+       WHERE s.title ILIKE $1 OR COALESCE(s.composer, '') ILIKE $1 OR COALESCE(s.lyricist, '') ILIKE $1
+       ORDER BY appearance_count DESC, s.song_id DESC
+       LIMIT $2`,
+      [`%${term}%`, safeLimit]
+    );
+  }
   return db.query(
     `SELECT
        s.song_id, s.title, s.composer, s.lyricist, s.language,
        s.external_source, s.external_id, s.created_at, s.updated_at,
        (SELECT COUNT(*) FROM album_song x WHERE x.song_id = s.song_id) AS appearance_count
      FROM song s
-     ${where}
      ORDER BY appearance_count DESC, s.song_id DESC
-     LIMIT ?`,
-    params
+     LIMIT $1`,
+    [safeLimit]
   );
 }
 
@@ -265,7 +289,7 @@ export async function getSongDetail(db, songId) {
   const song = await db.queryOne(
     `SELECT song_id, title, composer, lyricist, language,
             external_source, external_id, created_at, updated_at
-     FROM song WHERE song_id = ?`,
+     FROM song WHERE song_id = $1`,
     [id]
   );
   if (!song) throw new ApiError(404, '歌曲不存在');
@@ -274,8 +298,8 @@ export async function getSongDetail(db, songId) {
             x.disc_no, x.track_no, x.duration_sec
      FROM album_song x
      JOIN album a ON a.album_id = x.album_id
-     WHERE x.song_id = ?
-     ORDER BY a.first_release_year DESC, x.album_id ASC, x.disc_no ASC, x.track_no ASC`,
+     WHERE x.song_id = $1
+     ORDER BY a.first_release_year DESC NULLS LAST, x.album_id ASC, x.disc_no ASC, x.track_no ASC`,
     [id]
   );
   return { ...song, appearances };
@@ -287,12 +311,13 @@ export async function createSong(db, body) {
   const lyricist = cleanStr(body?.lyricist, 500);
   const language = cleanStr(body?.language, 32);
   const { external_source, external_id } = cleanExternalPair(body?.external_source, body?.external_id);
-  const res = await db.execute(
+  const created = await db.queryOne(
     `INSERT INTO song (title, composer, lyricist, language, external_source, external_id)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING song_id`,
     [title, composer, lyricist, language, external_source, external_id]
   );
-  return getSongDetail(db, res.insertId);
+  return getSongDetail(db, created.song_id);
 }
 
 export async function updateSong(db, songId, body) {
@@ -302,17 +327,17 @@ export async function updateSong(db, songId, body) {
   const lyricist = cleanStr(body?.lyricist, 500);
   const language = cleanStr(body?.language, 32);
   const res = await db.execute(
-    `UPDATE song SET title = ?, composer = ?, lyricist = ?, language = ? WHERE song_id = ?`,
+    'UPDATE song SET title = $1, composer = $2, lyricist = $3, language = $4 WHERE song_id = $5',
     [title, composer, lyricist, language, id]
   );
-  if (res.affectedRows === 0) throw new ApiError(404, '歌曲不存在');
+  if (res.rowCount === 0) throw new ApiError(404, '歌曲不存在');
   return getSongDetail(db, id);
 }
 
 export async function deleteSong(db, songId) {
   const id = cleanPositiveInt(songId, '歌曲 ID');
-  const res = await db.execute('DELETE FROM song WHERE song_id = ?', [id]);
-  if (res.affectedRows === 0) throw new ApiError(404, '歌曲不存在');
+  const res = await db.execute('DELETE FROM song WHERE song_id = $1', [id]);
+  if (res.rowCount === 0) throw new ApiError(404, '歌曲不存在');
   return { deleted: true, song_id: id };
 }
 
@@ -323,46 +348,48 @@ export async function deleteSong(db, songId) {
 export async function listAlbums(db, userId, filters = {}) {
   const conditions = [];
   const params = [];
+  const push = val => {
+    params.push(val);
+    return `$${params.length}`;
+  };
+
+  let joinCollection = '';
+  let selectCollection = ', NULL::text AS my_status, NULL::numeric AS my_rating, NULL::text AS my_review, NULL::timestamptz AS my_added_at, NULL::timestamptz AS my_listened_at';
+  if (userId) {
+    const pUid = push(userId);
+    joinCollection = `LEFT JOIN collection_record c ON c.album_id = v.album_id AND c.user_id = ${pUid}`;
+    selectCollection = ', c.status AS my_status, c.rating AS my_rating, c.review AS my_review, c.added_at AS my_added_at, c.listened_at AS my_listened_at';
+  }
 
   const q = String(filters.q || '').trim();
   if (q) {
-    conditions.push(
-      `(v.title LIKE ? OR COALESCE(v.artist_names, '') LIKE ? OR COALESCE(v.label_names, '') LIKE ? OR COALESCE(v.description, '') LIKE ?)`
-    );
-    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+    const pQ = push(`%${q}%`);
+    conditions.push(`(v.title ILIKE ${pQ} OR COALESCE(v.artist_names, '') ILIKE ${pQ} OR COALESCE(v.label_names, '') ILIKE ${pQ} OR COALESCE(v.description, '') ILIKE ${pQ})`);
   }
   if (filters.artistId) {
-    conditions.push('EXISTS (SELECT 1 FROM album_artist aa WHERE aa.album_id = v.album_id AND aa.artist_id = ?)');
-    params.push(cleanPositiveInt(filters.artistId, '艺人 ID'));
+    const p = push(cleanPositiveInt(filters.artistId, '艺人 ID'));
+    conditions.push(`EXISTS (SELECT 1 FROM album_artist aa WHERE aa.album_id = v.album_id AND aa.artist_id = ${p})`);
   }
   if (filters.labelId) {
-    conditions.push('EXISTS (SELECT 1 FROM album_label al WHERE al.album_id = v.album_id AND al.label_id = ?)');
-    params.push(cleanPositiveInt(filters.labelId, '唱片公司 ID'));
+    const p = push(cleanPositiveInt(filters.labelId, '唱片公司 ID'));
+    conditions.push(`EXISTS (SELECT 1 FROM album_label al WHERE al.album_id = v.album_id AND al.label_id = ${p})`);
   }
   if (filters.albumType) {
-    conditions.push('v.album_type = ?');
-    params.push(normalizeAlbumType(filters.albumType));
+    const p = push(normalizeAlbumType(filters.albumType));
+    conditions.push(`v.album_type = ${p}`);
   }
   if (filters.yearFrom !== undefined && filters.yearFrom !== '') {
-    conditions.push('v.first_release_year >= ?');
-    params.push(cleanYear(filters.yearFrom));
+    const p = push(cleanYear(filters.yearFrom));
+    conditions.push(`v.first_release_year >= ${p}`);
   }
   if (filters.yearTo !== undefined && filters.yearTo !== '') {
-    conditions.push('v.first_release_year <= ?');
-    params.push(cleanYear(filters.yearTo));
+    const p = push(cleanYear(filters.yearTo));
+    conditions.push(`v.first_release_year <= ${p}`);
   }
 
   const whereSql = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
-  const safeLimit = Math.min(Math.max(Number(filters.limit) || 200, 1), 500);
-  const safeOffset = Math.max(Number(filters.offset) || 0, 0);
-
-  const selectCollection = userId
-    ? ', c.status AS my_status, c.rating AS my_rating, c.review AS my_review, c.added_at AS my_added_at, c.listened_at AS my_listened_at'
-    : ', NULL AS my_status, NULL AS my_rating, NULL AS my_review, NULL AS my_added_at, NULL AS my_listened_at';
-  const joinCollection = userId
-    ? 'LEFT JOIN collection_record c ON c.album_id = v.album_id AND c.user_id = ?'
-    : '';
-  const finalParams = userId ? [userId, ...params, safeLimit, safeOffset] : [...params, safeLimit, safeOffset];
+  const pLimit = push(Math.min(Math.max(Number(filters.limit) || 200, 1), 500));
+  const pOffset = push(Math.max(Number(filters.offset) || 0, 0));
 
   return db.query(
     `SELECT
@@ -374,8 +401,8 @@ export async function listAlbums(db, userId, filters = {}) {
      ${joinCollection}
      ${whereSql}
      ORDER BY v.album_id DESC
-     LIMIT ? OFFSET ?`,
-    finalParams
+     LIMIT ${pLimit} OFFSET ${pOffset}`,
+    params
   );
 }
 
@@ -385,7 +412,7 @@ export async function getAlbumDetail(db, albumId, userId = null) {
     `SELECT album_id, title, album_type, first_release_year, cover_url, description,
             external_source, external_id, created_at, updated_at,
             fn_album_duration_sec(album_id) AS total_duration_sec
-     FROM album WHERE album_id = ?`,
+     FROM album WHERE album_id = $1`,
     [id]
   );
   if (!album) throw new ApiError(404, '专辑不存在');
@@ -396,7 +423,7 @@ export async function getAlbumDetail(db, albumId, userId = null) {
               ar.external_source, ar.external_id, aa.role
        FROM album_artist aa
        JOIN artist ar ON ar.artist_id = aa.artist_id
-       WHERE aa.album_id = ?
+       WHERE aa.album_id = $1
        ORDER BY CASE aa.role WHEN 'primary' THEN 0 ELSE 1 END, ar.primary_name ASC`,
       [id]
     ),
@@ -404,7 +431,7 @@ export async function getAlbumDetail(db, albumId, userId = null) {
       `SELECT rl.label_id, rl.name, rl.country, rl.website, al.label_role
        FROM album_label al
        JOIN record_label rl ON rl.label_id = al.label_id
-       WHERE al.album_id = ?
+       WHERE al.album_id = $1
        ORDER BY rl.name ASC, al.label_role ASC`,
       [id]
     ),
@@ -414,14 +441,14 @@ export async function getAlbumDetail(db, albumId, userId = null) {
               s.external_source, s.external_id
        FROM album_song x
        JOIN song s ON s.song_id = x.song_id
-       WHERE x.album_id = ?
+       WHERE x.album_id = $1
        ORDER BY x.disc_no ASC, x.track_no ASC`,
       [id]
     ),
     userId
       ? db.queryOne(
           `SELECT user_id, album_id, status, rating, review, added_at, listened_at, updated_at
-           FROM collection_record WHERE user_id = ? AND album_id = ?`,
+           FROM collection_record WHERE user_id = $1 AND album_id = $2`,
           [userId, id]
         )
       : Promise.resolve(null),
@@ -430,7 +457,7 @@ export async function getAlbumDetail(db, albumId, userId = null) {
           `SELECT l.list_id, l.name, li.display_order
            FROM album_list l
            JOIN album_list_item li ON li.list_id = l.list_id
-           WHERE l.user_id = ? AND li.album_id = ?
+           WHERE l.user_id = $1 AND li.album_id = $2
            ORDER BY l.name ASC`,
           [userId, id]
         )
@@ -458,12 +485,13 @@ export async function createAlbum(db, body, userId = null) {
   const { external_source, external_id } = cleanExternalPair(body?.external_source, body?.external_id);
 
   const albumId = await db.withTransaction(async tx => {
-    const res = await tx.execute(
+    const created = await tx.queryOne(
       `INSERT INTO album (title, album_type, first_release_year, cover_url, description, external_source, external_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING album_id`,
       [title, album_type, first_release_year, cover_url, description, external_source, external_id]
     );
-    const newAlbumId = res.insertId;
+    const newAlbumId = created.album_id;
 
     if (Array.isArray(body?.artists)) {
       for (const item of body.artists) {
@@ -471,15 +499,21 @@ export async function createAlbum(db, body, userId = null) {
         let artistId = item.artist_id ? cleanPositiveInt(item.artist_id, '艺人 ID') : null;
         if (!artistId && item.primary_name) {
           const name = cleanRequiredStr(item.primary_name, '艺人名称', 200);
-          const existing = await tx.queryOne('SELECT artist_id FROM artist WHERE primary_name = ? LIMIT 1', [name]);
+          const existing = await tx.queryOne('SELECT artist_id FROM artist WHERE primary_name = $1 LIMIT 1', [name]);
           if (existing) artistId = existing.artist_id;
           else {
-            const arRes = await tx.execute('INSERT INTO artist (primary_name, country) VALUES (?, ?)', [name, cleanCountry(item.country)]);
-            artistId = arRes.insertId;
+            const arRes = await tx.queryOne(
+              'INSERT INTO artist (primary_name, country) VALUES ($1, $2) RETURNING artist_id',
+              [name, cleanCountry(item.country)]
+            );
+            artistId = arRes.artist_id;
           }
         }
         if (artistId) {
-          await tx.execute('INSERT IGNORE INTO album_artist (album_id, artist_id, role) VALUES (?, ?, ?)', [newAlbumId, artistId, role]);
+          await tx.execute(
+            'INSERT INTO album_artist (album_id, artist_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+            [newAlbumId, artistId, role]
+          );
         }
       }
     }
@@ -490,15 +524,21 @@ export async function createAlbum(db, body, userId = null) {
         let labelId = item.label_id ? cleanPositiveInt(item.label_id, '唱片公司 ID') : null;
         if (!labelId && item.name) {
           const name = cleanRequiredStr(item.name, '唱片公司名称', 200);
-          const existing = await tx.queryOne('SELECT label_id FROM record_label WHERE name = ? LIMIT 1', [name]);
+          const existing = await tx.queryOne('SELECT label_id FROM record_label WHERE name = $1 LIMIT 1', [name]);
           if (existing) labelId = existing.label_id;
           else {
-            const lbRes = await tx.execute('INSERT INTO record_label (name, country) VALUES (?, ?)', [name, cleanCountry(item.country)]);
-            labelId = lbRes.insertId;
+            const lbRes = await tx.queryOne(
+              'INSERT INTO record_label (name, country) VALUES ($1, $2) RETURNING label_id',
+              [name, cleanCountry(item.country)]
+            );
+            labelId = lbRes.label_id;
           }
         }
         if (labelId) {
-          await tx.execute('INSERT IGNORE INTO album_label (album_id, label_id, label_role) VALUES (?, ?, ?)', [newAlbumId, labelId, labelRole]);
+          await tx.execute(
+            'INSERT INTO album_label (album_id, label_id, label_role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+            [newAlbumId, labelId, labelRole]
+          );
         }
       }
     }
@@ -512,14 +552,14 @@ export async function createAlbum(db, body, userId = null) {
         let songId = t.song_id ? cleanPositiveInt(t.song_id, '歌曲 ID') : null;
         if (!songId) {
           const songTitle = cleanRequiredStr(t.title, '曲目标题', 300);
-          const songRes = await tx.execute(
-            'INSERT INTO song (title, composer, lyricist, language) VALUES (?, ?, ?, ?)',
+          const songRes = await tx.queryOne(
+            'INSERT INTO song (title, composer, lyricist, language) VALUES ($1, $2, $3, $4) RETURNING song_id',
             [songTitle, cleanStr(t.composer, 500), cleanStr(t.lyricist, 500), cleanStr(t.language, 32)]
           );
-          songId = songRes.insertId;
+          songId = songRes.song_id;
         }
         await tx.execute(
-          'INSERT INTO album_song (album_id, song_id, disc_no, track_no, duration_sec) VALUES (?, ?, ?, ?, ?)',
+          'INSERT INTO album_song (album_id, song_id, disc_no, track_no, duration_sec) VALUES ($1, $2, $3, $4, $5)',
           [newAlbumId, songId, discNo, trackNo, durationSec]
         );
       }
@@ -529,7 +569,9 @@ export async function createAlbum(db, body, userId = null) {
       const status = normalizeCollectionStatus(body.collection.status);
       const rating = cleanRating(body.collection.rating);
       const review = cleanStr(body.collection.review, 5000);
-      await tx.query('CALL sp_set_collection(?, ?, ?, ?, ?)', [userId, newAlbumId, status, rating, review]);
+      await tx.execute('CALL set_collection($1::bigint, $2::bigint, $3::text, $4::numeric, $5::text)', [
+        userId, newAlbumId, status, rating, review
+      ]);
     }
 
     return newAlbumId;
@@ -547,18 +589,18 @@ export async function updateAlbum(db, albumId, body, userId = null) {
   const description = cleanStr(body?.description, 5000);
   const res = await db.execute(
     `UPDATE album
-     SET title = ?, album_type = ?, first_release_year = ?, cover_url = ?, description = ?
-     WHERE album_id = ?`,
+     SET title = $1, album_type = $2, first_release_year = $3, cover_url = $4, description = $5
+     WHERE album_id = $6`,
     [title, album_type, first_release_year, cover_url, description, id]
   );
-  if (res.affectedRows === 0) throw new ApiError(404, '专辑不存在');
+  if (res.rowCount === 0) throw new ApiError(404, '专辑不存在');
   return getAlbumDetail(db, id, userId);
 }
 
 export async function deleteAlbum(db, albumId) {
   const id = cleanPositiveInt(albumId, '专辑 ID');
-  const res = await db.execute('DELETE FROM album WHERE album_id = ?', [id]);
-  if (res.affectedRows === 0) throw new ApiError(404, '专辑不存在');
+  const res = await db.execute('DELETE FROM album WHERE album_id = $1', [id]);
+  if (res.rowCount === 0) throw new ApiError(404, '专辑不存在');
   return { deleted: true, album_id: id };
 }
 
@@ -570,14 +612,17 @@ export async function addAlbumArtist(db, albumId, body, userId = null) {
     let artistId = body?.artist_id ? cleanPositiveInt(body.artist_id, '艺人 ID') : null;
     if (!artistId) {
       const name = cleanRequiredStr(body?.primary_name ?? body?.name, '艺人名称', 200);
-      const existing = await tx.queryOne('SELECT artist_id FROM artist WHERE primary_name = ? LIMIT 1', [name]);
+      const existing = await tx.queryOne('SELECT artist_id FROM artist WHERE primary_name = $1 LIMIT 1', [name]);
       if (existing) artistId = existing.artist_id;
       else {
-        const created = await tx.execute('INSERT INTO artist (primary_name, country) VALUES (?, ?)', [name, cleanCountry(body?.country)]);
-        artistId = created.insertId;
+        const created = await tx.queryOne(
+          'INSERT INTO artist (primary_name, country) VALUES ($1, $2) RETURNING artist_id',
+          [name, cleanCountry(body?.country)]
+        );
+        artistId = created.artist_id;
       }
     }
-    await tx.execute('INSERT INTO album_artist (album_id, artist_id, role) VALUES (?, ?, ?)', [id, artistId, role]);
+    await tx.execute('INSERT INTO album_artist (album_id, artist_id, role) VALUES ($1, $2, $3)', [id, artistId, role]);
   });
   return getAlbumDetail(db, id, userId);
 }
@@ -587,7 +632,7 @@ export async function removeAlbumArtist(db, albumId, artistId, role, userId = nu
   const arId = cleanPositiveInt(artistId, '艺人 ID');
   const cleanRole = cleanRequiredStr(role || 'primary', '参与角色', 40);
   await db.execute(
-    'DELETE FROM album_artist WHERE album_id = ? AND artist_id = ? AND role = ?',
+    'DELETE FROM album_artist WHERE album_id = $1 AND artist_id = $2 AND role = $3',
     [aId, arId, cleanRole]
   );
   return getAlbumDetail(db, aId, userId);
@@ -600,16 +645,17 @@ export async function addAlbumLabel(db, albumId, body, userId = null) {
     let labelId = body?.label_id ? cleanPositiveInt(body.label_id, '唱片公司 ID') : null;
     if (!labelId) {
       const name = cleanRequiredStr(body?.name, '唱片公司名称', 200);
-      const existing = await tx.queryOne('SELECT label_id FROM record_label WHERE name = ? LIMIT 1', [name]);
+      const existing = await tx.queryOne('SELECT label_id FROM record_label WHERE name = $1 LIMIT 1', [name]);
       if (existing) labelId = existing.label_id;
       else {
-        const created = await tx.execute('INSERT INTO record_label (name, country, website) VALUES (?, ?, ?)', [
-          name, cleanCountry(body?.country), cleanStr(body?.website, 500)
-        ]);
-        labelId = created.insertId;
+        const created = await tx.queryOne(
+          'INSERT INTO record_label (name, country, website) VALUES ($1, $2, $3) RETURNING label_id',
+          [name, cleanCountry(body?.country), cleanStr(body?.website, 500)]
+        );
+        labelId = created.label_id;
       }
     }
-    await tx.execute('INSERT INTO album_label (album_id, label_id, label_role) VALUES (?, ?, ?)', [id, labelId, labelRole]);
+    await tx.execute('INSERT INTO album_label (album_id, label_id, label_role) VALUES ($1, $2, $3)', [id, labelId, labelRole]);
   });
   return getAlbumDetail(db, id, userId);
 }
@@ -619,7 +665,7 @@ export async function removeAlbumLabel(db, albumId, labelId, labelRole, userId =
   const lId = cleanPositiveInt(labelId, '唱片公司 ID');
   const cleanRole = cleanRequiredStr(labelRole || 'release', '厂牌角色', 40);
   await db.execute(
-    'DELETE FROM album_label WHERE album_id = ? AND label_id = ? AND label_role = ?',
+    'DELETE FROM album_label WHERE album_id = $1 AND label_id = $2 AND label_role = $3',
     [aId, lId, cleanRole]
   );
   return getAlbumDetail(db, aId, userId);
@@ -635,14 +681,14 @@ export async function addAlbumTrack(db, albumId, body, userId = null) {
     let songId = body?.song_id ? cleanPositiveInt(body.song_id, '歌曲 ID') : null;
     if (!songId) {
       const title = cleanRequiredStr(body?.title, '曲目标题', 300);
-      const created = await tx.execute(
-        'INSERT INTO song (title, composer, lyricist, language) VALUES (?, ?, ?, ?)',
+      const created = await tx.queryOne(
+        'INSERT INTO song (title, composer, lyricist, language) VALUES ($1, $2, $3, $4) RETURNING song_id',
         [title, cleanStr(body?.composer, 500), cleanStr(body?.lyricist, 500), cleanStr(body?.language, 32)]
       );
-      songId = created.insertId;
+      songId = created.song_id;
     }
     await tx.execute(
-      'INSERT INTO album_song (album_id, song_id, disc_no, track_no, duration_sec) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO album_song (album_id, song_id, disc_no, track_no, duration_sec) VALUES ($1, $2, $3, $4, $5)',
       [id, songId, discNo, trackNo, durationSec]
     );
   });
@@ -659,7 +705,7 @@ export async function updateAlbumTrack(db, albumId, oldDiscNo, oldTrackNo, body,
 
   await db.withTransaction(async tx => {
     const existing = await tx.queryOne(
-      'SELECT song_id FROM album_song WHERE album_id = ? AND disc_no = ? AND track_no = ?',
+      'SELECT song_id FROM album_song WHERE album_id = $1 AND disc_no = $2 AND track_no = $3',
       [id, oDisc, oTrack]
     );
     if (!existing) throw new ApiError(404, '该曲目位置不存在');
@@ -668,15 +714,15 @@ export async function updateAlbumTrack(db, albumId, oldDiscNo, oldTrackNo, body,
     if (body?.title !== undefined) {
       const title = cleanRequiredStr(body.title, '曲目标题', 300);
       await tx.execute(
-        'UPDATE song SET title = ?, composer = ?, lyricist = ?, language = ? WHERE song_id = ?',
+        'UPDATE song SET title = $1, composer = $2, lyricist = $3, language = $4 WHERE song_id = $5',
         [title, cleanStr(body?.composer, 500), cleanStr(body?.lyricist, 500), cleanStr(body?.language, 32), songId]
       );
     }
 
     await tx.execute(
       `UPDATE album_song
-       SET song_id = ?, disc_no = ?, track_no = ?, duration_sec = ?
-       WHERE album_id = ? AND disc_no = ? AND track_no = ?`,
+       SET song_id = $1, disc_no = $2, track_no = $3, duration_sec = $4
+       WHERE album_id = $5 AND disc_no = $6 AND track_no = $7`,
       [songId, newDisc, newTrack, durationSec, id, oDisc, oTrack]
     );
   });
@@ -688,15 +734,15 @@ export async function deleteAlbumTrack(db, albumId, discNo, trackNo, userId = nu
   const d = cleanPositiveInt(discNo, '碟号');
   const t = cleanPositiveInt(trackNo, '曲序');
   const res = await db.execute(
-    'DELETE FROM album_song WHERE album_id = ? AND disc_no = ? AND track_no = ?',
+    'DELETE FROM album_song WHERE album_id = $1 AND disc_no = $2 AND track_no = $3',
     [id, d, t]
   );
-  if (res.affectedRows === 0) throw new ApiError(404, '该曲目位置不存在');
+  if (res.rowCount === 0) throw new ApiError(404, '该曲目位置不存在');
   return getAlbumDetail(db, id, userId);
 }
 
 // ============================================================================
-// 多表原子事务导入：从外部音乐源（MusicBrainz / Apple Music）写入 6 张相关表
+// 多表原子事务导入：从外部音乐源（MusicBrainz / Apple Music）写入 6+ 张相关表
 // ============================================================================
 
 async function findOrCreateArtistInTx(tx, artistInput) {
@@ -711,24 +757,25 @@ async function findOrCreateArtistInTx(tx, artistInput) {
 
   if (extSource && extId) {
     const found = await tx.queryOne(
-      'SELECT artist_id FROM artist WHERE external_source = ? AND external_id = ?',
+      'SELECT artist_id FROM artist WHERE external_source = $1 AND external_id = $2',
       [extSource, extId]
     );
     if (found) return found.artist_id;
   } else {
     const foundByName = await tx.queryOne(
-      'SELECT artist_id FROM artist WHERE primary_name = ? AND external_source IS NULL LIMIT 1',
+      'SELECT artist_id FROM artist WHERE primary_name = $1 AND external_source IS NULL LIMIT 1',
       [primaryName]
     );
     if (foundByName) return foundByName.artist_id;
   }
 
-  const res = await tx.execute(
+  const created = await tx.queryOne(
     `INSERT INTO artist (primary_name, local_name, sort_name, country, external_source, external_id)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING artist_id`,
     [primaryName, localName, sortName, country, extSource && extId ? extSource : null, extSource && extId ? extId : null]
   );
-  return res.insertId;
+  return created.artist_id;
 }
 
 async function findOrCreateLabelInTx(tx, labelInput) {
@@ -742,24 +789,25 @@ async function findOrCreateLabelInTx(tx, labelInput) {
 
   if (extSource && extId) {
     const found = await tx.queryOne(
-      'SELECT label_id FROM record_label WHERE external_source = ? AND external_id = ?',
+      'SELECT label_id FROM record_label WHERE external_source = $1 AND external_id = $2',
       [extSource, extId]
     );
     if (found) return found.label_id;
   } else {
     const foundByName = await tx.queryOne(
-      'SELECT label_id FROM record_label WHERE name = ? LIMIT 1',
+      'SELECT label_id FROM record_label WHERE name = $1 LIMIT 1',
       [name]
     );
     if (foundByName) return foundByName.label_id;
   }
 
-  const res = await tx.execute(
+  const created = await tx.queryOne(
     `INSERT INTO record_label (name, country, website, external_source, external_id)
-     VALUES (?, ?, ?, ?, ?)`,
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING label_id`,
     [name, country, website, extSource && extId ? extSource : null, extSource && extId ? extId : null]
   );
-  return res.insertId;
+  return created.label_id;
 }
 
 async function findOrCreateSongInTx(tx, trackInput) {
@@ -773,18 +821,19 @@ async function findOrCreateSongInTx(tx, trackInput) {
 
   if (extSource && extId) {
     const found = await tx.queryOne(
-      'SELECT song_id FROM song WHERE external_source = ? AND external_id = ?',
+      'SELECT song_id FROM song WHERE external_source = $1 AND external_id = $2',
       [extSource, extId]
     );
     if (found) return found.song_id;
   }
 
-  const res = await tx.execute(
+  const created = await tx.queryOne(
     `INSERT INTO song (title, composer, lyricist, language, external_source, external_id)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING song_id`,
     [title, composer, lyricist, language, extSource && extId ? extSource : null, extSource && extId ? extId : null]
   );
-  return res.insertId;
+  return created.song_id;
 }
 
 export async function importAlbumAtomic(db, userId, payload, collectionIntent = null) {
@@ -805,23 +854,23 @@ export async function importAlbumAtomic(db, userId, payload, collectionIntent = 
 
     if (hasExternal) {
       const existing = await tx.queryOne(
-        'SELECT album_id FROM album WHERE external_source = ? AND external_id = ?',
+        'SELECT album_id FROM album WHERE external_source = $1 AND external_id = $2',
         [extSource, extId]
       );
       if (existing) albumId = existing.album_id;
     }
 
     if (!albumId) {
-      const albumRes = await tx.execute(
+      const created = await tx.queryOne(
         `INSERT INTO album (title, album_type, first_release_year, cover_url, description, external_source, external_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING album_id`,
         [title, albumType, year, coverUrl, description, hasExternal ? extSource : null, hasExternal ? extId : null]
       );
-      albumId = albumRes.insertId;
+      albumId = created.album_id;
       imported = true;
     }
 
-    // 写入艺人及 album_artist 联系
     const artistsInput = Array.isArray(payload?.artists) && payload.artists.length
       ? payload.artists
       : (payload?.artist ? [{ name: payload.artist }] : []);
@@ -840,27 +889,25 @@ export async function importAlbumAtomic(db, userId, payload, collectionIntent = 
       });
       const role = cleanStr(ar.role, 40) || 'primary';
       await tx.execute(
-        'INSERT IGNORE INTO album_artist (album_id, artist_id, role) VALUES (?, ?, ?)',
+        'INSERT INTO album_artist (album_id, artist_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
         [albumId, artistId, role]
       );
     }
 
-    // 写入唱片公司及 album_label 联系
     if (Array.isArray(payload?.labels)) {
       for (const lb of payload.labels) {
         if (!lb?.name) continue;
         const labelId = await findOrCreateLabelInTx(tx, lb);
         const labelRole = cleanStr(lb.label_role, 40) || 'release';
         await tx.execute(
-          'INSERT IGNORE INTO album_label (album_id, label_id, label_role) VALUES (?, ?, ?)',
+          'INSERT INTO album_label (album_id, label_id, label_role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
           [albumId, labelId, labelRole]
         );
       }
     }
 
-    // 写入代表发行版曲目及 album_song（若本地专辑尚无曲目，避免合并不同地区版本曲序）
     if (Array.isArray(payload?.tracks) && payload.tracks.length) {
-      const existingTracks = await tx.queryOne('SELECT COUNT(*) AS cnt FROM album_song WHERE album_id = ?', [albumId]);
+      const existingTracks = await tx.queryOne('SELECT COUNT(*) AS cnt FROM album_song WHERE album_id = $1', [albumId]);
       if (Number(existingTracks?.cnt || 0) === 0) {
         const seenPositions = new Set();
         for (let idx = 0; idx < payload.tracks.length; idx++) {
@@ -876,19 +923,20 @@ export async function importAlbumAtomic(db, userId, payload, collectionIntent = 
             : null;
           const songId = await findOrCreateSongInTx(tx, track);
           await tx.execute(
-            'INSERT INTO album_song (album_id, song_id, disc_no, track_no, duration_sec) VALUES (?, ?, ?, ?, ?)',
+            'INSERT INTO album_song (album_id, song_id, disc_no, track_no, duration_sec) VALUES ($1, $2, $3, $4, $5)',
             [albumId, songId, discNo, trackNo, durationSec]
           );
         }
       }
     }
 
-    // 若同时携带收藏意图，则在同一事务内调用存储过程 sp_set_collection
     if (collectionIntent && userId) {
       const status = normalizeCollectionStatus(collectionIntent.status || 'wish');
       const rating = cleanRating(collectionIntent.rating);
       const review = cleanStr(collectionIntent.review, 5000);
-      await tx.query('CALL sp_set_collection(?, ?, ?, ?, ?)', [userId, albumId, status, rating, review]);
+      await tx.execute('CALL set_collection($1::bigint, $2::bigint, $3::text, $4::numeric, $5::text)', [
+        userId, albumId, status, rating, review
+      ]);
     }
 
     return { albumId, imported };
@@ -899,44 +947,45 @@ export async function importAlbumAtomic(db, userId, payload, collectionIntent = 
 }
 
 // ============================================================================
-// 个人收藏 CollectionRecord + 触发器审计（全部原生 SQL）
+// 个人收藏 CollectionRecord + JSONB 触发器审计（PostgreSQL 原生 SQL）
 // ============================================================================
 
 export async function queryUserCollections(db, userId, filters = {}) {
   const uid = cleanPositiveInt(userId, '用户 ID');
-  const conditions = ['v.user_id = ?'];
   const params = [uid];
+  const push = val => {
+    params.push(val);
+    return `$${params.length}`;
+  };
+  const conditions = ['v.user_id = $1'];
 
   const status = filters.status && filters.status !== 'all' ? normalizeCollectionStatus(filters.status) : '';
   if (status) {
-    conditions.push('v.status = ?');
-    params.push(status);
+    conditions.push(`v.status = ${push(status)}`);
   }
   if (filters.artistId) {
-    conditions.push('EXISTS (SELECT 1 FROM album_artist aa WHERE aa.album_id = v.album_id AND aa.artist_id = ?)');
-    params.push(cleanPositiveInt(filters.artistId, '艺人 ID'));
+    const p = push(cleanPositiveInt(filters.artistId, '艺人 ID'));
+    conditions.push(`EXISTS (SELECT 1 FROM album_artist aa WHERE aa.album_id = v.album_id AND aa.artist_id = ${p})`);
   }
   if (filters.labelId) {
-    conditions.push('EXISTS (SELECT 1 FROM album_label al WHERE al.album_id = v.album_id AND al.label_id = ?)');
-    params.push(cleanPositiveInt(filters.labelId, '唱片公司 ID'));
+    const p = push(cleanPositiveInt(filters.labelId, '唱片公司 ID'));
+    conditions.push(`EXISTS (SELECT 1 FROM album_label al WHERE al.album_id = v.album_id AND al.label_id = ${p})`);
   }
   if (filters.listId) {
+    const pList = push(cleanPositiveInt(filters.listId, '专题清单 ID'));
     conditions.push(
       `EXISTS (
         SELECT 1 FROM album_list_item li
         JOIN album_list l ON l.list_id = li.list_id
-        WHERE li.album_id = v.album_id AND li.list_id = ? AND l.user_id = ?
+        WHERE li.album_id = v.album_id AND li.list_id = ${pList} AND l.user_id = $1
       )`
     );
-    params.push(cleanPositiveInt(filters.listId, '专题清单 ID'), uid);
   }
   if (filters.yearFrom !== undefined && filters.yearFrom !== '') {
-    conditions.push('v.first_release_year >= ?');
-    params.push(cleanYear(filters.yearFrom));
+    conditions.push(`v.first_release_year >= ${push(cleanYear(filters.yearFrom))}`);
   }
   if (filters.yearTo !== undefined && filters.yearTo !== '') {
-    conditions.push('v.first_release_year <= ?');
-    params.push(cleanYear(filters.yearTo));
+    conditions.push(`v.first_release_year <= ${push(cleanYear(filters.yearTo))}`);
   }
 
   const hasMin = filters.minRating !== undefined && filters.minRating !== '';
@@ -945,36 +994,24 @@ export async function queryUserCollections(db, userId, filters = {}) {
 
   if (hasMin || hasMax) {
     const ratingClauses = [];
-    if (hasMin) {
-      ratingClauses.push('v.rating >= ?');
-      params.push(Number(filters.minRating));
-    }
-    if (hasMax) {
-      ratingClauses.push('v.rating <= ?');
-      params.push(Number(filters.maxRating));
-    }
+    if (hasMin) ratingClauses.push(`v.rating >= ${push(Number(filters.minRating))}`);
+    if (hasMax) ratingClauses.push(`v.rating <= ${push(Number(filters.maxRating))}`);
     const rangeExpr = '(' + ratingClauses.join(' AND ') + ')';
-    if (includeUnrated) {
-      conditions.push(`(v.rating IS NULL OR ${rangeExpr})`);
-    } else {
-      conditions.push(`(v.rating IS NOT NULL AND ${rangeExpr})`);
-    }
+    conditions.push(includeUnrated ? `(v.rating IS NULL OR ${rangeExpr})` : `(v.rating IS NOT NULL AND ${rangeExpr})`);
   }
 
   const q = String(filters.q || '').trim();
   if (q) {
-    conditions.push(
-      `(v.title LIKE ? OR COALESCE(v.artist_names, '') LIKE ? OR COALESCE(v.label_names, '') LIKE ? OR COALESCE(v.review, '') LIKE ?)`
-    );
-    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+    const pQ = push(`%${q}%`);
+    conditions.push(`(v.title ILIKE ${pQ} OR COALESCE(v.artist_names, '') ILIKE ${pQ} OR COALESCE(v.label_names, '') ILIKE ${pQ} OR COALESCE(v.review, '') ILIKE ${pQ})`);
   }
 
   let orderBy = 'v.added_at DESC, v.album_id ASC';
   if (filters.sort === 'title') orderBy = 'v.title ASC, v.album_id ASC';
-  else if (filters.sort === 'rating') orderBy = '(v.rating IS NULL) ASC, v.rating DESC, v.added_at DESC, v.album_id ASC';
-  else if (filters.sort === 'year') orderBy = '(v.first_release_year IS NULL) ASC, v.first_release_year DESC, v.album_id ASC';
+  else if (filters.sort === 'rating') orderBy = 'v.rating DESC NULLS LAST, v.added_at DESC, v.album_id ASC';
+  else if (filters.sort === 'year') orderBy = 'v.first_release_year DESC NULLS LAST, v.album_id ASC';
 
-  const rows = await db.query(
+  return db.query(
     `SELECT
        v.user_id, v.album_id, v.status, v.rating, v.review,
        v.added_at, v.listened_at, v.updated_at,
@@ -986,8 +1023,6 @@ export async function queryUserCollections(db, userId, filters = {}) {
      ORDER BY ${orderBy}`,
     params
   );
-
-  return rows;
 }
 
 export async function upsertUserCollection(db, userId, albumId, body) {
@@ -998,9 +1033,11 @@ export async function upsertUserCollection(db, userId, albumId, body) {
   const review = cleanStr(body?.review ?? body?.note, 5000);
 
   await db.withTransaction(async tx => {
-    const album = await tx.queryOne('SELECT album_id FROM album WHERE album_id = ?', [aid]);
+    const album = await tx.queryOne('SELECT album_id FROM album WHERE album_id = $1', [aid]);
     if (!album) throw new ApiError(404, '目标专辑不存在');
-    await tx.query('CALL sp_set_collection(?, ?, ?, ?, ?)', [uid, aid, status, rating, review]);
+    await tx.execute('CALL set_collection($1::bigint, $2::bigint, $3::text, $4::numeric, $5::text)', [
+      uid, aid, status, rating, review
+    ]);
   });
 
   return db.queryOne(
@@ -1008,7 +1045,7 @@ export async function upsertUserCollection(db, userId, albumId, body) {
             title, album_type, first_release_year, cover_url, external_source, external_id,
             artist_names, label_names, track_count, total_duration_sec
      FROM v_user_collection_wall
-     WHERE user_id = ? AND album_id = ?`,
+     WHERE user_id = $1 AND album_id = $2`,
     [uid, aid]
   );
 }
@@ -1017,37 +1054,32 @@ export async function deleteUserCollection(db, userId, albumId) {
   const uid = cleanPositiveInt(userId, '用户 ID');
   const aid = cleanPositiveInt(albumId, '专辑 ID');
   const res = await db.execute(
-    'DELETE FROM collection_record WHERE user_id = ? AND album_id = ?',
+    'DELETE FROM collection_record WHERE user_id = $1 AND album_id = $2',
     [uid, aid]
   );
-  if (res.affectedRows === 0) throw new ApiError(404, '收藏记录不存在');
+  if (res.rowCount === 0) throw new ApiError(404, '收藏记录不存在');
   return { deleted: true, album_id: aid };
 }
 
 export async function getUserCollectionHistory(db, userId, { limit = 50 } = {}) {
   const uid = cleanPositiveInt(userId, '用户 ID');
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
-  const rows = await db.query(
+  return db.query(
     `SELECT
        h.history_id, h.user_id, h.album_id, h.operation,
        h.old_data, h.new_data, h.changed_at,
        a.title AS album_title
      FROM collection_history h
      LEFT JOIN album a ON a.album_id = h.album_id
-     WHERE h.user_id = ?
+     WHERE h.user_id = $1
      ORDER BY h.changed_at DESC, h.history_id DESC
-     LIMIT ?`,
+     LIMIT $2`,
     [uid, safeLimit]
   );
-  return rows.map(row => ({
-    ...row,
-    old_data: safeJsonParse(row.old_data),
-    new_data: safeJsonParse(row.new_data)
-  }));
 }
 
 // ============================================================================
-// E6: 专题清单 AlbumList + AlbumListItem（严格按 user_id 隔离所有权）
+// E6: 专题清单 AlbumList + AlbumListItem（DEFERRABLE 延迟唯一约束换序）
 // ============================================================================
 
 export async function listUserAlbumLists(db, userId) {
@@ -1062,7 +1094,7 @@ export async function listUserAlbumLists(db, userId) {
      FROM album_list l
      LEFT JOIN album_list_item li ON li.list_id = l.list_id
      LEFT JOIN collection_record c ON c.album_id = li.album_id AND c.user_id = l.user_id
-     WHERE l.user_id = ?
+     WHERE l.user_id = $1
      GROUP BY l.list_id, l.user_id, l.name, l.description, l.created_at, l.updated_at
      ORDER BY l.created_at DESC, l.list_id DESC`,
     [uid]
@@ -1074,7 +1106,7 @@ export async function getUserAlbumListDetail(db, userId, listId) {
   const lid = cleanPositiveInt(listId, '专题清单 ID');
   const list = await db.queryOne(
     `SELECT list_id, user_id, name, description, created_at, updated_at
-     FROM album_list WHERE list_id = ? AND user_id = ?`,
+     FROM album_list WHERE list_id = $1 AND user_id = $2`,
     [lid, uid]
   );
   if (!list) throw new ApiError(404, '专题清单不存在或无权访问');
@@ -1087,8 +1119,8 @@ export async function getUserAlbumListDetail(db, userId, listId) {
        c.status, c.rating, c.review, c.listened_at
      FROM album_list_item li
      JOIN v_album_catalog v ON v.album_id = li.album_id
-     LEFT JOIN collection_record c ON c.album_id = li.album_id AND c.user_id = ?
-     WHERE li.list_id = ?
+     LEFT JOIN collection_record c ON c.album_id = li.album_id AND c.user_id = $1
+     WHERE li.list_id = $2
      ORDER BY li.display_order ASC`,
     [uid, lid]
   );
@@ -1100,11 +1132,11 @@ export async function createAlbumList(db, userId, body) {
   const uid = cleanPositiveInt(userId, '用户 ID');
   const name = cleanRequiredStr(body?.name, '清单名称', 100);
   const description = cleanStr(body?.description, 2000);
-  const res = await db.execute(
-    'INSERT INTO album_list (user_id, name, description) VALUES (?, ?, ?)',
+  const created = await db.queryOne(
+    'INSERT INTO album_list (user_id, name, description) VALUES ($1, $2, $3) RETURNING list_id',
     [uid, name, description]
   );
-  return getUserAlbumListDetail(db, uid, res.insertId);
+  return getUserAlbumListDetail(db, uid, created.list_id);
 }
 
 export async function updateAlbumList(db, userId, listId, body) {
@@ -1113,10 +1145,10 @@ export async function updateAlbumList(db, userId, listId, body) {
   const name = cleanRequiredStr(body?.name, '清单名称', 100);
   const description = cleanStr(body?.description, 2000);
   const res = await db.execute(
-    'UPDATE album_list SET name = ?, description = ? WHERE list_id = ? AND user_id = ?',
+    'UPDATE album_list SET name = $1, description = $2 WHERE list_id = $3 AND user_id = $4',
     [name, description, lid, uid]
   );
-  if (res.affectedRows === 0) throw new ApiError(404, '专题清单不存在或无权修改');
+  if (res.rowCount === 0) throw new ApiError(404, '专题清单不存在或无权修改');
   return getUserAlbumListDetail(db, uid, lid);
 }
 
@@ -1124,10 +1156,10 @@ export async function deleteAlbumList(db, userId, listId) {
   const uid = cleanPositiveInt(userId, '用户 ID');
   const lid = cleanPositiveInt(listId, '专题清单 ID');
   const res = await db.execute(
-    'DELETE FROM album_list WHERE list_id = ? AND user_id = ?',
+    'DELETE FROM album_list WHERE list_id = $1 AND user_id = $2',
     [lid, uid]
   );
-  if (res.affectedRows === 0) throw new ApiError(404, '专题清单不存在或无权删除');
+  if (res.rowCount === 0) throw new ApiError(404, '专题清单不存在或无权删除');
   return { deleted: true, list_id: lid };
 }
 
@@ -1136,7 +1168,7 @@ export async function addAlbumToList(db, userId, listId, albumId) {
   const lid = cleanPositiveInt(listId, '专题清单 ID');
   const aid = cleanPositiveInt(albumId, '专辑 ID');
   await db.withTransaction(async tx => {
-    await tx.query('CALL sp_add_album_to_list(?, ?, ?)', [uid, lid, aid]);
+    await tx.execute('CALL add_album_to_list($1::bigint, $2::bigint, $3::bigint)', [uid, lid, aid]);
   });
   return getUserAlbumListDetail(db, uid, lid);
 }
@@ -1146,12 +1178,12 @@ export async function removeAlbumFromList(db, userId, listId, albumId) {
   const lid = cleanPositiveInt(listId, '专题清单 ID');
   const aid = cleanPositiveInt(albumId, '专辑 ID');
   const res = await db.execute(
-    `DELETE li FROM album_list_item li
-     JOIN album_list l ON l.list_id = li.list_id
-     WHERE li.list_id = ? AND l.user_id = ? AND li.album_id = ?`,
+    `DELETE FROM album_list_item li
+     USING album_list l
+     WHERE li.list_id = l.list_id AND l.list_id = $1 AND l.user_id = $2 AND li.album_id = $3`,
     [lid, uid, aid]
   );
-  if (res.affectedRows === 0) throw new ApiError(404, '清单条目不存在或无权操作');
+  if (res.rowCount === 0) throw new ApiError(404, '清单条目不存在或无权操作');
   return getUserAlbumListDetail(db, uid, lid);
 }
 
@@ -1161,43 +1193,43 @@ export async function swapAlbumListItems(db, userId, listId, albumIdA, albumIdB)
   const a = cleanPositiveInt(albumIdA, '专辑 A ID');
   const b = cleanPositiveInt(albumIdB, '专辑 B ID');
   await db.withTransaction(async tx => {
-    await tx.query('CALL sp_swap_list_items(?, ?, ?, ?)', [uid, lid, a, b]);
+    await tx.execute('CALL swap_list_items($1::bigint, $2::bigint, $3::bigint, $4::bigint)', [uid, lid, a, b]);
   });
   return getUserAlbumListDetail(db, uid, lid);
 }
 
 // ============================================================================
-// 组合统计、排行与筛选选项（全部原生 SQL 聚合与 CTE 去重）
+// 组合统计、排行与筛选选项（PostgreSQL FILTER 聚合 + CTE 去重）
 // ============================================================================
 
 export async function getUserStatsAndRankings(db, userId) {
   const uid = cleanPositiveInt(userId, '用户 ID');
 
-  const [summaryRow, artistCountRow, bucketsRows, artistRankings, labelRankings, listRankings, filterArtists, filterLabels, filterLists] =
+  const [summaryRow, artistCountRow, bucketsRow, artistRankings, labelRankings, listRankings, filterArtists, filterLabels, filterLists] =
     await Promise.all([
       db.queryOne(
         `SELECT collection_count, listened_count, wish_count, rated_count,
                 average_rating, fn_user_avg_rating(user_id) AS fn_avg_rating
-         FROM v_user_stats WHERE user_id = ?`,
+         FROM v_user_stats WHERE user_id = $1`,
         [uid]
       ),
       db.queryOne(
         `SELECT COUNT(DISTINCT aa.artist_id) AS artist_count
          FROM collection_record c
          JOIN album_artist aa ON aa.album_id = c.album_id
-         WHERE c.user_id = ?`,
+         WHERE c.user_id = $1`,
         [uid]
       ),
-      db.query(
+      db.queryOne(
         `SELECT
-           SUM(CASE WHEN rating >= 0.0 AND rating < 2.0 THEN 1 ELSE 0 END) AS b0,
-           SUM(CASE WHEN rating >= 2.0 AND rating < 4.0 THEN 1 ELSE 0 END) AS b1,
-           SUM(CASE WHEN rating >= 4.0 AND rating < 6.0 THEN 1 ELSE 0 END) AS b2,
-           SUM(CASE WHEN rating >= 6.0 AND rating < 8.0 THEN 1 ELSE 0 END) AS b3,
-           SUM(CASE WHEN rating >= 8.0 AND rating < 9.0 THEN 1 ELSE 0 END) AS b4,
-           SUM(CASE WHEN rating >= 9.0 AND rating <= 10.0 THEN 1 ELSE 0 END) AS b5
+           COUNT(*) FILTER (WHERE rating >= 0.0 AND rating < 2.0) AS b0,
+           COUNT(*) FILTER (WHERE rating >= 2.0 AND rating < 4.0) AS b1,
+           COUNT(*) FILTER (WHERE rating >= 4.0 AND rating < 6.0) AS b2,
+           COUNT(*) FILTER (WHERE rating >= 6.0 AND rating < 8.0) AS b3,
+           COUNT(*) FILTER (WHERE rating >= 8.0 AND rating < 9.0) AS b4,
+           COUNT(*) FILTER (WHERE rating >= 9.0 AND rating <= 10.0) AS b5
          FROM collection_record
-         WHERE user_id = ? AND rating IS NOT NULL`,
+         WHERE user_id = $1 AND rating IS NOT NULL`,
         [uid]
       ),
       db.query(
@@ -1208,15 +1240,15 @@ export async function getUserStatsAndRankings(db, userId) {
            ar.artist_id,
            ar.primary_name AS name,
            COUNT(*) AS albums,
-           SUM(CASE WHEN c.status = 'listened' THEN 1 ELSE 0 END) AS listened,
+           COUNT(*) FILTER (WHERE c.status = 'listened') AS listened,
            COUNT(c.rating) AS rated,
            ROUND(AVG(c.rating), 2) AS average
          FROM collection_record c
          JOIN participants p ON p.album_id = c.album_id
          JOIN artist ar ON ar.artist_id = p.artist_id
-         WHERE c.user_id = ?
+         WHERE c.user_id = $1
          GROUP BY ar.artist_id, ar.primary_name
-         ORDER BY albums DESC, average DESC, ar.primary_name ASC
+         ORDER BY albums DESC, average DESC NULLS LAST, ar.primary_name ASC
          LIMIT 50`,
         [uid]
       ),
@@ -1228,15 +1260,15 @@ export async function getUserStatsAndRankings(db, userId) {
            rl.label_id,
            rl.name,
            COUNT(*) AS albums,
-           SUM(CASE WHEN c.status = 'listened' THEN 1 ELSE 0 END) AS listened,
+           COUNT(*) FILTER (WHERE c.status = 'listened') AS listened,
            COUNT(c.rating) AS rated,
            ROUND(AVG(c.rating), 2) AS average
          FROM collection_record c
          JOIN album_labels_distinct ld ON ld.album_id = c.album_id
          JOIN record_label rl ON rl.label_id = ld.label_id
-         WHERE c.user_id = ?
+         WHERE c.user_id = $1
          GROUP BY rl.label_id, rl.name
-         ORDER BY albums DESC, average DESC, rl.name ASC
+         ORDER BY albums DESC, average DESC NULLS LAST, rl.name ASC
          LIMIT 30`,
         [uid]
       ),
@@ -1246,7 +1278,7 @@ export async function getUserStatsAndRankings(db, userId) {
          FROM collection_record c
          JOIN album_artist aa ON aa.album_id = c.album_id
          JOIN artist ar ON ar.artist_id = aa.artist_id
-         WHERE c.user_id = ?
+         WHERE c.user_id = $1
          ORDER BY ar.primary_name ASC`,
         [uid]
       ),
@@ -1255,12 +1287,12 @@ export async function getUserStatsAndRankings(db, userId) {
          FROM collection_record c
          JOIN album_label al ON al.album_id = c.album_id
          JOIN record_label rl ON rl.label_id = al.label_id
-         WHERE c.user_id = ?
+         WHERE c.user_id = $1
          ORDER BY rl.name ASC`,
         [uid]
       ),
       db.query(
-        `SELECT list_id, name FROM album_list WHERE user_id = ? ORDER BY name ASC`,
+        'SELECT list_id, name FROM album_list WHERE user_id = $1 ORDER BY name ASC',
         [uid]
       )
     ]);
@@ -1272,7 +1304,7 @@ export async function getUserStatsAndRankings(db, userId) {
   const avg = summaryRow?.average_rating !== null && summaryRow?.average_rating !== undefined
     ? Number(summaryRow.average_rating)
     : null;
-  const b = bucketsRows?.[0] || {};
+  const b = bucketsRow || {};
 
   return {
     summary: {
@@ -1337,15 +1369,16 @@ export async function importJsonBackupToDb(db, userId, backupJson) {
       let albumId = null;
       if (extSource && extId) {
         const existing = await tx.queryOne(
-          'SELECT album_id FROM album WHERE external_source = ? AND external_id = ?',
+          'SELECT album_id FROM album WHERE external_source = $1 AND external_id = $2',
           [extSource, extId]
         );
         if (existing) albumId = existing.album_id;
       }
       if (!albumId) {
-        const inserted = await tx.execute(
+        const created = await tx.queryOne(
           `INSERT INTO album (title, album_type, first_release_year, cover_url, description, external_source, external_id)
-           VALUES (?, ?, ?, NULL, ?, ?, ?)`,
+           VALUES ($1, $2, $3, NULL, $4, $5, $6)
+           RETURNING album_id`,
           [
             cleanRequiredStr(a.title, '专辑标题', 300),
             albumType,
@@ -1355,7 +1388,7 @@ export async function importJsonBackupToDb(db, userId, backupJson) {
             extId
           ]
         );
-        albumId = inserted.insertId;
+        albumId = created.album_id;
         importedAlbums += 1;
       }
 
@@ -1374,16 +1407,17 @@ export async function importJsonBackupToDb(db, userId, backupJson) {
           external_id: arExtId
         });
         await tx.execute(
-          'INSERT IGNORE INTO album_artist (album_id, artist_id, role) VALUES (?, ?, ?)',
+          'INSERT INTO album_artist (album_id, artist_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
           [albumId, artistId, 'primary']
         );
       }
 
       const status = normalizeCollectionStatus(rec.status || 'wish');
-      // 遵守数据库 CHECK 约束：wish 状态不可携带评分
       const rating = status === 'listened' ? cleanRating(rec.rating) : null;
       const review = cleanStr(rec.note ?? rec.review, 5000);
-      await tx.query('CALL sp_set_collection(?, ?, ?, ?, ?)', [uid, albumId, status, rating, review]);
+      await tx.execute('CALL set_collection($1::bigint, $2::bigint, $3::text, $4::numeric, $5::text)', [
+        uid, albumId, status, rating, review
+      ]);
       importedCollections += 1;
     }
   });
@@ -1406,7 +1440,7 @@ export async function exportUserBackupFromDb(db, userId) {
   return {
     version: 2,
     exportedAt: new Date().toISOString(),
-    schema: 'album_wall_mysql_3nf',
+    schema: 'album_wall_postgresql_3nf',
     collections,
     lists: listDetails
   };

@@ -384,7 +384,7 @@ body { background: var(--paper); }
   .nav-caption { display: block; margin: 0 8px 12px; }
 }
 
-/* MySQL 8.4 Relational App Extensions */
+/* PostgreSQL Relational App Extensions */
 .db-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; font: 11px 'Consolas', monospace; color: var(--moss-dark); background: #eef3ef; }
 .db-pill i { width: 7px; height: 7px; border-radius: 50%; background: #3c8c5c; display: inline-block; }
 .db-pill.offline { background: #fbede5; color: #8e5145; border-color: #d7b5a9; }

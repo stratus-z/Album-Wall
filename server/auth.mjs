@@ -104,22 +104,20 @@ export function validateUsername(value) {
 export async function registerUser(db, { username, password }) {
   const cleanName = validateUsername(username);
   const hash = hashPassword(password);
-  const result = await db.execute(
-    'INSERT INTO app_user (username, password_hash) VALUES (?, ?)',
+  return db.queryOne(
+    `INSERT INTO app_user (username, password_hash)
+     VALUES ($1, $2)
+     RETURNING user_id, username, created_at, updated_at`,
     [cleanName, hash]
   );
-  const user = await db.queryOne(
-    'SELECT user_id, username, created_at, updated_at FROM app_user WHERE user_id = ?',
-    [result.insertId]
-  );
-  return user;
 }
 
 export async function authenticateUser(db, { username, password }) {
   const cleanName = String(username ?? '').trim();
   if (!cleanName || !password) throw new ApiError(400, '请输入用户名和密码');
   const row = await db.queryOne(
-    'SELECT user_id, username, password_hash, created_at, updated_at FROM app_user WHERE username = ?',
+    `SELECT user_id, username, password_hash, created_at, updated_at
+     FROM app_user WHERE username = $1`,
     [cleanName]
   );
   if (!row || !verifyPassword(password, row.password_hash)) {
@@ -135,7 +133,7 @@ export async function authenticateUser(db, { username, password }) {
 
 export async function getUserById(db, userId) {
   return db.queryOne(
-    'SELECT user_id, username, created_at, updated_at FROM app_user WHERE user_id = ?',
+    'SELECT user_id, username, created_at, updated_at FROM app_user WHERE user_id = $1',
     [userId]
   );
 }

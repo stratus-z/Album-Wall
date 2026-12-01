@@ -1,85 +1,83 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import mysql from 'mysql2/promise';
 import { createApp } from '../server/app.mjs';
-import { createDatabase, runSqlScriptFile } from '../server/db.mjs';
-import { findMysqldExecutable } from '../scripts/local-mysql.mjs';
+import { createDatabase, ensureDatabaseExists, runSqlScriptFile } from '../server/db.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const sqlDir = resolve(root, 'sql');
 
-async function waitForPort(port, timeoutMs = 25000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const conn = await mysql.createConnection({ host: '127.0.0.1', port, user: 'root', password: '' });
-      await conn.query('SELECT 1');
-      await conn.end();
-      return;
-    } catch {
-      await new Promise(r => setTimeout(r, 300));
-    }
+function findPgBinDir() {
+  const candidates = [
+    process.env.PG_BIN_DIR,
+    'D:\\Program Files\\PostgreSQL\\17\\bin',
+    'C:\\Program Files\\PostgreSQL\\17\\bin',
+    'D:\\Program Files\\PostgreSQL\\16\\bin',
+    'C:\\Program Files\\PostgreSQL\\16\\bin',
+    'D:\\Program Files\\PostgreSQL\\18\\bin',
+    'C:\\Program Files\\PostgreSQL\\18\\bin'
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'initdb.exe')) && existsSync(join(dir, 'pg_ctl.exe'))) return dir;
   }
-  throw new Error(`Test MySQL server did not become ready on port ${port}`);
+  return '';
 }
 
-async function startTempMySQL() {
-  const mysqld = findMysqldExecutable();
-  const dataDir = await mkdtemp(join(tmpdir(), 'album-wall-mysql-'));
-  const port = 33070 + Math.floor(Math.random() * 400);
+async function startTempPostgres() {
+  const binDir = findPgBinDir();
+  const initdb = binDir ? join(binDir, 'initdb.exe') : 'initdb';
+  const pgCtl = binDir ? join(binDir, 'pg_ctl.exe') : 'pg_ctl';
+  const dataDir = await mkdtemp(join(tmpdir(), 'album-wall-pg-'));
+  const logFile = join(dataDir, 'postgres.log');
+  const port = 54370 + Math.floor(Math.random() * 400);
 
-  const init = spawnSync(mysqld, ['--initialize-insecure', `--datadir=${dataDir}`], {
+  const init = spawnSync(initdb, ['-D', dataDir, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--no-locale'], {
     encoding: 'utf8',
     timeout: 60000
   });
   if (init.status !== 0) {
-    await rm(dataDir, { recursive: true, force: true });
-    throw new Error(`mysqld --initialize-insecure failed: ${init.stderr || init.stdout}`);
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 }).catch(() => {});
+    throw new Error(`initdb failed: ${init.stderr || init.stdout}`);
   }
 
-  const child = spawn(mysqld, [
-    `--datadir=${dataDir}`,
-    `--port=${port}`,
-    '--bind-address=127.0.0.1',
-    '--mysqlx=0',
-    '--skip-log-bin'
-  ], { stdio: 'ignore' });
+  const start = spawnSync(
+    pgCtl,
+    ['-D', dataDir, '-l', logFile, '-o', `-h 127.0.0.1 -p ${port}`, '-w', 'start'],
+    { encoding: 'utf8', timeout: 30000 }
+  );
+  if (start.status !== 0) {
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 }).catch(() => {});
+    throw new Error(`pg_ctl start failed: ${start.stderr || start.stdout}`);
+  }
+
+  const config = {
+    host: '127.0.0.1',
+    port,
+    user: 'postgres',
+    password: '',
+    database: 'album_wall_test',
+    schema: 'album_wall'
+  };
 
   try {
-    await waitForPort(port);
+    await ensureDatabaseExists(config);
   } catch (error) {
-    child.kill('SIGKILL');
-    await new Promise(resolveExit => {
-      if (child.exitCode !== null) return resolveExit();
-      child.once('exit', () => resolveExit());
-      setTimeout(resolveExit, 3000);
-    });
+    spawnSync(pgCtl, ['-D', dataDir, '-m', 'immediate', '-w', 'stop'], { encoding: 'utf8', timeout: 10000 });
     await rm(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 }).catch(() => {});
     throw error;
   }
 
   return {
-    config: { host: '127.0.0.1', port, user: 'root', password: '', database: 'album_wall_test' },
+    config,
     async stop() {
-      try {
-        const conn = await mysql.createConnection({ host: '127.0.0.1', port, user: 'root', password: '' });
-        await conn.query('SHUTDOWN');
-        await conn.end();
-      } catch {
-        child.kill('SIGTERM');
-      }
-      await new Promise(resolveExit => {
-        if (child.exitCode !== null) return resolveExit();
-        child.once('exit', () => resolveExit());
-        setTimeout(() => { child.kill('SIGKILL'); resolveExit(); }, 5000);
-      });
-      await rm(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 }).catch(() => {});
+      spawnSync(pgCtl, ['-D', dataDir, '-m', 'fast', '-w', 'stop'], { encoding: 'utf8', timeout: 15000 });
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }).catch(() => {});
     }
   };
 }
@@ -97,55 +95,68 @@ async function apiJson(base, path, { method = 'GET', token = '', body } = {}) {
   return { status: res.status, data, headers: res.headers };
 }
 
-test('MySQL 8.4 native SQL schema, routines, checks, CRUD, transactions & isolation', { timeout: 120000 }, async t => {
-  const instance = await startTempMySQL();
-  t.after(() => instance.stop());
+test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, transactions & isolation', { timeout: 120000 }, async t => {
+  let server = null;
+  let db = null;
+  const instance = await startTempPostgres();
+  t.after(async () => {
+    if (server) { server.closeAllConnections(); server.close(); }
+    if (db) await db.close();
+    await instance.stop();
+  });
 
-  // 1. Execute native SQL scripts in required order
+  // 1. Execute all 5 native PostgreSQL scripts in order
   await runSqlScriptFile(resolve(sqlDir, '01_schema.sql'), instance.config);
-  await runSqlScriptFile(resolve(sqlDir, '02_routines.sql'), instance.config, { useDatabase: true });
-  await runSqlScriptFile(resolve(sqlDir, '03_seed.sql'), instance.config, { useDatabase: true });
-  await runSqlScriptFile(resolve(sqlDir, '04_queries.sql'), instance.config, { useDatabase: true });
-  const checkResults = await runSqlScriptFile(resolve(sqlDir, '05_check.sql'), instance.config, { useDatabase: true });
+  await runSqlScriptFile(resolve(sqlDir, '02_routines.sql'), instance.config);
+  await runSqlScriptFile(resolve(sqlDir, '03_seed.sql'), instance.config);
+  await runSqlScriptFile(resolve(sqlDir, '04_queries.sql'), instance.config);
+  const checkResults = await runSqlScriptFile(resolve(sqlDir, '05_check.sql'), instance.config);
 
   const checkOutput = checkResults
-    .flatMap(r => Array.isArray(r.rows) ? r.rows.flat() : [])
+    .flatMap(r => Array.isArray(r.rows) ? r.rows : [])
     .find(row => row && typeof row === 'object' && 'check_result' in row);
   assert.ok(checkOutput, '05_check.sql should emit check_result');
   assert.match(checkOutput.check_result, /ALL CHECKS PASSED/);
 
-  const db = createDatabase(instance.config);
-  t.after(() => db.close());
+  db = createDatabase(instance.config);
 
-  // 2. Verify schema inventory (6 entities + 5 M:N tables + 1 audit table = 12 base tables, 3 views, 5 triggers, 5 routines)
+  // 2. Verify schema inventory (6 entities + 5 M:N tables + 1 JSONB audit table = 12 base tables, 3 views, 8 triggers, 3 procs, 2 funcs, DEFERRABLE unique)
   const baseTables = await db.query(
-    `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
-     WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'`,
-    [instance.config.database]
+    `SELECT table_name FROM information_schema.tables
+     WHERE table_schema = 'album_wall' AND table_type = 'BASE TABLE'`
   );
   assert.equal(baseTables.length, 12);
 
   const views = await db.query(
-    `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
-     WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'`,
-    [instance.config.database]
+    `SELECT table_name FROM information_schema.tables
+     WHERE table_schema = 'album_wall' AND table_type = 'VIEW'`
   );
   assert.equal(views.length, 3);
 
   const triggers = await db.query(
-    `SELECT TRIGGER_NAME FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ?`,
-    [instance.config.database]
+    `SELECT t.tgname
+     FROM pg_trigger t
+     JOIN pg_class c ON c.oid = t.tgrelid
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'album_wall' AND NOT t.tgisinternal`
   );
-  assert.equal(triggers.length, 5);
+  assert.equal(triggers.length, 8);
 
   const routines = await db.query(
-    `SELECT ROUTINE_NAME, ROUTINE_TYPE FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = ?`,
-    [instance.config.database]
+    `SELECT p.proname, p.prokind
+     FROM pg_proc p
+     JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'album_wall'`
   );
-  assert.equal(routines.filter(r => r.ROUTINE_TYPE === 'PROCEDURE').length, 3);
-  assert.equal(routines.filter(r => r.ROUTINE_TYPE === 'FUNCTION').length, 2);
+  assert.equal(routines.filter(r => r.prokind === 'p').length, 3);
+  assert.ok(routines.filter(r => r.prokind === 'f').length >= 5);
 
-  // 3. Spin up HTTP server against real MySQL 8.4
+  const deferrable = await db.queryOne(
+    `SELECT condeferrable FROM pg_constraint WHERE conname = 'album_list_item_order_unique'`
+  );
+  assert.equal(deferrable?.condeferrable, true, 'album_list_item_order_unique must be DEFERRABLE');
+
+  // 3. Spin up HTTP server against real PostgreSQL 17
   const mockCatalog = {
     async search() { return { source: 'mock', total: 0, results: [] }; },
     async lookupDetails(album) {
@@ -164,15 +175,15 @@ test('MySQL 8.4 native SQL schema, routines, checks, CRUD, transactions & isolat
       return null;
     }
   };
-  const server = createApp({ db, catalog: mockCatalog, sessionSecret: 'test-secret-key' });
+  server = createApp({ db, catalog: mockCatalog, sessionSecret: 'test-secret-key' });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://127.0.0.1:${server.address().port}`;
 
   // 4. DB status & unauthenticated protection
   const dbStatus = await apiJson(base, '/api/db/status');
   assert.equal(dbStatus.status, 200);
+  assert.equal(dbStatus.data.dbms, 'PostgreSQL');
   assert.equal(dbStatus.data.entityCount, 6);
   assert.equal(dbStatus.data.businessTableCount, 11);
   assert.equal(dbStatus.data.counts.album, 6);
@@ -209,7 +220,7 @@ test('MySQL 8.4 native SQL schema, routines, checks, CRUD, transactions & isolat
     method: 'POST', token: aliceToken, body: { album_id_a: 1, album_id_b: 2 }
   })).status, 400);
 
-  // 7. Collection rules: wish cannot rate, 0.5 step enforced, trigger fills listened_at, audit records preserved
+  // 7. Collection rules: wish cannot rate, 0.5 step enforced, trigger fills listened_at, JSONB audit records preserved
   const badWish = await apiJson(base, '/api/collections/5', {
     method: 'PUT', token: zhouToken, body: { status: 'wish', rating: 8.5 }
   });
@@ -245,7 +256,7 @@ test('MySQL 8.4 native SQL schema, routines, checks, CRUD, transactions & isolat
   const album5Ops = history.data.items.filter(h => h.album_id === 5).map(h => h.operation);
   assert.deepEqual(album5Ops, ['DELETE', 'UPDATE', 'UPDATE', 'INSERT']);
 
-  // 8. Full CRUD for Artist / Label / Song / Album + FK RESTRICT protection
+  // 8. Full CRUD for Artist / Label / Song / Album + FK RESTRICT & CASCADE
   const ar = await apiJson(base, '/api/artists', {
     method: 'POST', token: zhouToken, body: { primary_name: '测试乐队', local_name: '测试乐队', country: 'CN' }
   });
@@ -303,7 +314,7 @@ test('MySQL 8.4 native SQL schema, routines, checks, CRUD, transactions & isolat
   // Collected album cannot be deleted (FK RESTRICT)
   assert.equal((await apiJson(base, '/api/albums/1', { method: 'DELETE', token: zhouToken })).status, 409);
 
-  // 9. AlbumList CRUD + atomic order swap via sp_swap_list_items
+  // 9. AlbumList CRUD + DEFERRABLE atomic order swap via swap_list_items
   const newList = await apiJson(base, '/api/lists', {
     method: 'POST', token: zhouToken, body: { name: '深夜爵士', description: '可为空的专题清单' }
   });
@@ -343,7 +354,7 @@ test('MySQL 8.4 native SQL schema, routines, checks, CRUD, transactions & isolat
   assert.equal(imported.data.album.tracks[0].external_source, 'musicbrainz-work');
   assert.equal(imported.data.album.tracks[1].external_source, null);
 
-  // Importing again with same external_id deduplicates without duplicating album
+  // Deduplication on repeat import
   const reimport = await apiJson(base, '/api/albums/import', {
     method: 'POST',
     token: zhouToken,
@@ -363,7 +374,7 @@ test('MySQL 8.4 native SQL schema, routines, checks, CRUD, transactions & isolat
   assert.equal(reimport.data.imported, false);
   assert.equal(reimport.data.album.album_id, imported.data.album.album_id);
 
-  // Rollback check: invalid collection rating inside multi-table import rolls back newly inserted album & artist
+  // Rollback check: invalid collection rating inside multi-table import rolls back album/artist/label/song
   const failedImport = await apiJson(base, '/api/albums/import', {
     method: 'POST',
     token: zhouToken,

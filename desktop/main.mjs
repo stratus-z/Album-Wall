@@ -13,6 +13,22 @@ let serverPort;
 let quitting = false;
 let windowClosing = false;
 const root = fileURLToPath(new URL('../', import.meta.url));
+// Load local .env into process.env when launched directly via Electron / start-app.cmd
+try {
+  const envText = readFileSync(join(root, '.env'), 'utf8');
+  for (const rawLine of envText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) process.env[key] = val;
+  }
+} catch { /* .env is optional if PG* variables are set in system environment */ }
 const libraryFileName = 'album-wall.json';
 app.setName('Album Wall');
 app.setPath('userData', join(app.getPath('appData'), 'AlbumWall'));

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#2f6b54">
-  <meta name="description" content="Album Wall：基于 MySQL 8.4 原生 SQL 的个人唱片收藏、专题清单与唱片墙数据库应用系统。">
+  <meta name="description" content="Album Wall：基于 PostgreSQL 16/17 原生 SQL 的个人唱片收藏、专题清单与唱片墙数据库应用系统。">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data: https: http:; style-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:*; base-uri 'none'; frame-ancestors 'none'; form-action 'self'">
   <title>唱片墙 · Album Wall</title>
   <link rel="icon" href="./cover-placeholder.svg" type="image/svg+xml">
@@ -15,7 +15,7 @@
   <div class="app">
     <aside class="sidebar">
       <a class="brand" href="#" id="brandHome" aria-label="唱片墙首页"><span class="brand-mark">◉</span><span>唱片墙<small>ALBUM WALL</small></span></a>
-      <div class="eyebrow nav-caption">MYSQL 8.4 · 3NF</div>
+      <div class="eyebrow nav-caption">POSTGRESQL 17 · 3NF</div>
       <nav class="nav" aria-label="主要导航">
         <button data-view="home" aria-label="聆听空间" title="聆听空间"><span class="nav-symbol" aria-hidden="true">◉</span><span>聆听空间</span></button>
         <button class="active" data-view="wall" aria-current="page" aria-label="我的唱片墙" title="我的唱片墙"><span class="nav-symbol" aria-hidden="true">▦</span><span>我的唱片墙</span></button>
@@ -29,8 +29,8 @@
         <button data-view="display" aria-label="墙面展示" title="墙面展示"><span class="nav-symbol" aria-hidden="true">◌</span><span>墙面展示</span></button>
       </nav>
       <div class="sidebar-bottom">
-        <div class="sidebar-note">6 实体 · 11 业务表<br>MySQL 8.4 原生 SQL</div>
-        <div class="profile" id="sidebarProfile"><span class="avatar" id="sidebarAvatar">◉</span><div><div class="profile-name" id="sidebarUser">未登录</div><div class="profile-state" id="sidebarDbState">MySQL 8.4</div></div></div>
+        <div class="sidebar-note">6 实体 · 11 业务表<br>PostgreSQL 原生 SQL</div>
+        <div class="profile" id="sidebarProfile"><span class="avatar" id="sidebarAvatar">◉</span><div><div class="profile-name" id="sidebarUser">未登录</div><div class="profile-state" id="sidebarDbState">PostgreSQL</div></div></div>
       </div>
     </aside>
 
@@ -38,7 +38,7 @@
       <header class="topbar">
         <div class="crumb">Album Wall / <strong id="breadcrumb">我的唱片墙</strong></div>
         <div class="top-actions">
-          <span class="db-pill" id="dbStatusPill" title="数据库状态"><i></i><span id="dbStatusLabel">MySQL 8.4</span></span>
+          <span class="db-pill" id="dbStatusPill" title="数据库状态"><i></i><span id="dbStatusLabel">PostgreSQL</span></span>
           <button class="secondary user-btn" id="authBtn" aria-label="账号与登录" title="登录 / 切换账号">未登录 · 登录</button>
           <button class="secondary" id="settingsBtn" aria-label="数据库与备份" title="数据库与备份">数据库与备份</button>
         </div>
@@ -51,9 +51,9 @@
         <canvas id="welcomeCanvas" class="welcome-canvas" role="img" aria-label="我的收藏倾斜排列，缓慢向左滚动"></canvas>
         <div class="welcome-scrim"></div>
         <div class="welcome-copy">
-          <div class="eyebrow">PERSONAL RECORD COLLECTION · MYSQL 8.4</div>
+          <div class="eyebrow">PERSONAL RECORD COLLECTION · POSTGRESQL</div>
           <h1>我的唱片墙</h1>
-          <p id="welcomeSubtitle">连接公开音乐数据库与本地 MySQL 关系库，记录你的专辑收藏、曲目资料与专题清单。</p>
+          <p id="welcomeSubtitle">连接公开音乐数据库与本地 PostgreSQL 关系库，记录你的专辑收藏、曲目资料与专题清单。</p>
           <div class="button-row">
             <button class="primary" id="welcomeEnterBtn">进入唱片库</button>
             <button class="secondary" id="welcomeDisplayBtn">全屏展示</button>
@@ -101,7 +101,7 @@
           <div>
             <div class="eyebrow">A MOVING WALL OF SOUND</div>
             <h2>把声音，挂在墙上。</h2>
-            <p>读取与收藏页一致的 MySQL 组合筛选结果；点击封面可查看详情，支持暂停、全屏与导出 PNG。</p>
+            <p>读取与收藏页一致的 PostgreSQL 组合筛选结果；点击封面可查看详情，支持暂停、全屏与导出 PNG。</p>
           </div>
           <div class="display-actions">
             <button class="secondary" id="pauseWallBtn">暂停滚动</button>
@@ -120,7 +120,7 @@
           <label class="wall-query">关键词<input type="search" id="wallQueryFilter" placeholder="专辑、艺人、厂牌或评论" maxlength="120"></label>
           <button class="text-btn" id="resetWallFiltersBtn">清除筛选</button>
         </div>
-        <p class="wall-filter-summary" id="wallFilterSummary" role="status">筛选条件经由 MySQL 原生 SQL 查询，并同时应用于全屏展示与 PNG 导出</p>
+        <p class="wall-filter-summary" id="wallFilterSummary" role="status">筛选条件经由 PostgreSQL 原生 SQL 查询，并同时应用于全屏展示与 PNG 导出</p>
         <div id="wallEmpty" class="empty wall-empty" hidden><h2>没有符合条件的唱片</h2><p>试着调整筛选条件，或清除筛选后再展示。</p></div>
         <canvas class="wall-canvas" id="displayCanvas" role="img" aria-label="倾斜排列并向左滚动的唱片墙，可暂停并导出当前画面"></canvas>
         <div class="display-footer"><span>DISPLAY MODE · <strong id="wallCount">0 张唱片</strong></span><button class="text-btn" id="backToLibraryBtn">返回唱片库</button></div>
@@ -205,7 +205,7 @@
           <button class="secondary small-btn" id="showRangeOnWallBtn">将结果送入唱片墙 ↗</button>
         </div>
         <div class="range-panel">
-          <div class="range-heading"><div><strong>我的评分范围</strong><span>拖动双滑块选择 MySQL 评分区间</span></div><output id="filterRatingSummary">全部评分</output></div>
+          <div class="range-heading"><div><strong>我的评分范围</strong><span>拖动双滑块选择 PostgreSQL 评分区间</span></div><output id="filterRatingSummary">全部评分</output></div>
           <div class="dual-range"><div class="range-track"></div><input id="filterMinRating" type="range" min="0" max="10" step="0.5" value="0" aria-label="最低评分"><input id="filterMaxRating" type="range" min="0" max="10" step="0.5" value="10" aria-label="最高评分"></div>
           <div class="range-scale"><span>0 分</span><span>5 分</span><span>10 分</span></div>
           <label class="unrated-toggle"><input id="filterIncludeUnrated" type="checkbox" checked> 包含未评分唱片</label>
@@ -227,7 +227,7 @@
       <section id="librarySection" aria-label="唱片库">
         <div id="discoverModeBar" class="tab-bar" hidden>
           <button class="filter active" data-discover-mode="external">外部音乐源检索与事务导入（MusicBrainz + Apple）</button>
-          <button class="filter" data-discover-mode="local">共享本地曲库（MySQL album 表）</button>
+          <button class="filter" data-discover-mode="local">共享本地曲库（PostgreSQL album 表）</button>
         </div>
         <div class="library-tools">
           <form class="search-form" id="searchForm" role="search">
@@ -256,13 +256,13 @@
           <input type="number" id="yearFromFilter" class="year-input inline-year" min="1000" max="2100" placeholder="起始年" aria-label="起始年份">
           <input type="number" id="yearToFilter" class="year-input inline-year" min="1000" max="2100" placeholder="截止年" aria-label="截止年份">
         </div>
-        <div class="section-head"><h2 id="sectionTitle">唱片库 <span id="resultCount">0 张</span></h2><span class="eyebrow" id="libraryCaption">MYSQL NATIVE SQL</span></div>
+        <div class="section-head"><h2 id="sectionTitle">唱片库 <span id="resultCount">0 张</span></h2><span class="eyebrow" id="libraryCaption">POSTGRESQL NATIVE SQL</span></div>
         <div class="grid" id="albumGrid" aria-live="polite"></div>
         <div class="pagination" id="pagination" hidden><button class="secondary" id="loadMoreBtn">加载更多</button></div>
       </section>
 
       <footer class="page-footer">
-        <span>ALBUM WALL · MYSQL 8.4 NATIVE SQL · 6 ENTITIES / 11 TABLES</span>
+        <span>ALBUM WALL · POSTGRESQL 17 NATIVE SQL · 6 ENTITIES / 11 TABLES</span>
         <span>外部元数据 <a href="https://musicbrainz.org/" target="_blank" rel="noreferrer">MusicBrainz</a> / Apple Music · 封面 Cover Art Archive / Apple / 网易云</span>
       </footer>
     </main>
@@ -297,7 +297,7 @@
       <form id="recordForm">
         <div class="form-two">
           <div>
-            <label class="detail-label" for="statusInput">聆听状态（sp_set_collection）</label>
+            <label class="detail-label" for="statusInput">聆听状态（set_collection）</label>
             <select id="statusInput">
               <option value="wish">想听（wish · 不可评分）</option>
               <option value="listened">听过（listened · 可评分）</option>
@@ -408,7 +408,7 @@
   <!-- 通用实体新增/编辑弹窗（专辑/艺人/厂牌/歌曲/专题清单） -->
   <dialog id="entityDialog" class="modal settings-modal" aria-labelledby="entityDialogTitle">
     <button class="icon-btn modal-close" data-close="entityDialog" aria-label="关闭表单">×</button>
-    <div class="eyebrow" id="entityDialogEyebrow">MYSQL NATIVE SQL CRUD</div>
+    <div class="eyebrow" id="entityDialogEyebrow">POSTGRESQL NATIVE SQL CRUD</div>
     <h2 id="entityDialogTitle">新增记录</h2>
     <form id="entityForm">
       <div id="entityFormFields" class="cloud-form"></div>
@@ -457,16 +457,16 @@
   <!-- 数据库状态与备份导入导出弹窗 -->
   <dialog id="settingsDialog" class="modal settings-modal" aria-labelledby="settingsHeading">
     <button class="icon-btn modal-close" data-close="settingsDialog" aria-label="关闭数据库与备份">×</button>
-    <div class="eyebrow">MYSQL 8.4 · NATIVE SQL · ZERO ORM</div>
+    <div class="eyebrow">POSTGRESQL 16/17 · NATIVE SQL · ZERO ORM</div>
     <h2 id="settingsHeading">数据库状态与备份</h2>
     <div class="settings-block">
-      <h3><span class="status-dot"></span>MySQL 8.4 关系数据库概览</h3>
+      <h3><span class="status-dot"></span>PostgreSQL 关系数据库概览</h3>
       <p id="dbSummaryText">正在查询数据库状态…</p>
       <div id="dbTableCounts" class="table-count-grid"></div>
     </div>
     <div class="settings-block">
-      <h3>JSON 备份导入 / 导出（事务原子写入 MySQL）</h3>
-      <p>支持将旧版 <code>backups/album-wall.json</code>（170 张真实收藏唱片）在单个事务内规范化拆分并导入当前登录用户的 MySQL 关系表（<code>artist</code> / <code>album</code> / <code>album_artist</code> / <code>collection_record</code>）。</p>
+      <h3>JSON 备份导入 / 导出（事务原子写入 PostgreSQL）</h3>
+      <p>支持将旧版 <code>backups/album-wall.json</code>（170 张真实收藏唱片）在单个事务内规范化拆分并导入当前登录用户的 PostgreSQL 关系表（<code>artist</code> / <code>album</code> / <code>album_artist</code> / <code>collection_record</code>）。</p>
       <div class="button-row wrap-row">
         <button class="primary small-btn" id="importBuiltinBtn">一键导入内置 170 张唱片备份</button>
         <button class="secondary small-btn" id="importBtn">导入本地 JSON 备份</button>

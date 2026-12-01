@@ -129,8 +129,8 @@ async function checkDbStatus() {
     state.dbOnline = true;
     state.dbError = '';
     $('#dbStatusPill').classList.remove('offline');
-    $('#dbStatusLabel').textContent = `MySQL ${status.version.split('-')[0] || '8.4'}`;
-    $('#sidebarDbState').textContent = `${status.database} · ${status.counts.album} 专辑`;
+    $('#dbStatusLabel').textContent = `PostgreSQL ${status.version.split(' ')[0] || '17'}`;
+    $('#sidebarDbState').textContent = `${status.database}.${status.schema || 'album_wall'} · ${status.counts.album} 专辑`;
     $('#storageWarning').hidden = true;
     return status;
   } catch (error) {
@@ -138,9 +138,9 @@ async function checkDbStatus() {
     state.dbError = error.message;
     $('#dbStatusPill').classList.add('offline');
     $('#dbStatusLabel').textContent = '数据库未连接';
-    $('#sidebarDbState').textContent = 'MySQL 离线';
+    $('#sidebarDbState').textContent = 'PostgreSQL 离线';
     $('#storageWarning').hidden = false;
-    $('#storageWarning').textContent = `数据库连接失败：${error.message}。请确认本地 MySQL 8.4 已启动并运行 npm run db:init`;
+    $('#storageWarning').textContent = `数据库连接失败：${error.message}。请确认本地 PostgreSQL 服务已启动、.env 密码正确并运行 npm.cmd run db:init`;
     return null;
   }
 }
@@ -264,7 +264,7 @@ function externalAlbumCard(album, index) {
     <article class="album-card">
       <button class="cover-wrap cover-button" data-ext-import="${index}" data-ext-status="" aria-label="导入 ${esc(album.title)}">
         <img class="cover" src="${esc(PLACEHOLDER)}" data-cover="${esc(coverSrc)}" alt="${esc(album.title)} 封面" loading="lazy">
-        <span class="quick">事务导入至本地 MySQL</span>
+        <span class="quick">事务导入至本地 PostgreSQL</span>
       </button>
       <div class="album-title" title="${esc(album.title)}">${esc(album.title)}</div>
       <div class="album-artist" title="${esc(album.artist)}">${esc(album.artist)}</div>
@@ -441,7 +441,7 @@ async function renderLibrary() {
         <div class="empty onboarding">
           <img src="${esc(PLACEHOLDER)}" alt="" class="empty-record">
           <div class="eyebrow">SIDE A / EMPTY COLLECTION</div>
-          <h2>你的 MySQL 唱片墙还没有收藏</h2>
+          <h2>你的 PostgreSQL 唱片墙还没有收藏</h2>
           <p>可以去“发现与导入”搜索并事务导入真实专辑（含曲目与厂牌），或点击右上角“数据库与备份”一键导入 170 张演示唱片。</p>
           <div class="button-row center-row">
             <button class="primary" data-discover>发现并导入唱片 ↗</button>
@@ -472,9 +472,9 @@ async function renderDiscover() {
     $('#searchField').hidden = true;
     $('#searchKind').hidden = true;
     $('#searchBtn').hidden = true;
-    $('#searchInput').placeholder = '搜索本地 MySQL 专辑、艺人或厂牌…';
+    $('#searchInput').placeholder = '搜索本地 PostgreSQL 专辑、艺人或厂牌…';
     $('#pagination').hidden = true;
-    $('#libraryCaption').textContent = 'SHARED MYSQL CATALOG (ALBUM TABLE)';
+    $('#libraryCaption').textContent = 'SHARED POSTGRESQL CATALOG (ALBUM TABLE)';
     try {
       const res = await albumApi.list({ q: $('#searchInput').value.trim(), limit: 200 });
       state.localAlbums = res.items || [];
@@ -494,7 +494,7 @@ async function renderDiscover() {
   $('#searchKind').hidden = false;
   $('#searchBtn').hidden = false;
   $('#searchInput').placeholder = '搜索外部专辑或艺人（导入时自动获取曲目与厂牌），如：王菲、In Rainbows';
-  $('#libraryCaption').textContent = 'MUSICBRAINZ + APPLE MUSIC -> MYSQL TRANSACTION';
+  $('#libraryCaption').textContent = 'MUSICBRAINZ + APPLE MUSIC -> POSTGRESQL TRANSACTION';
 
   const result = state.search;
   $('#resultCount').textContent = result.phase === 'idle' ? 'MusicBrainz + Apple Music 公开目录' : `${result.total} 个结果`;
@@ -504,8 +504,8 @@ async function renderDiscover() {
   if (result.phase === 'idle') {
     $('#albumGrid').innerHTML = `
       <div class="empty discovery-empty">
-        <div class="eyebrow">EXTERNAL SEARCH & ATOMIC MYSQL IMPORT</div>
-        <h2>检索公开唱片库，事务导入本地 MySQL</h2>
+        <div class="eyebrow">EXTERNAL SEARCH & ATOMIC POSTGRESQL IMPORT</div>
+        <h2>检索公开唱片库，事务导入本地 PostgreSQL</h2>
         <p>选中任意专辑后，后端将在单事务内自动落库艺人、唱片公司、专辑、曲目作品与关联表；若任一步骤失败则整体回滚。</p>
         <div class="suggestions">
           ${['Radiohead', '王菲', 'Miles Davis', '万能青年旅店', '坂本龍一'].map(n => `<button class="filter" data-suggestion="${esc(n)}">${esc(n)} ↗</button>`).join('')}
@@ -665,7 +665,7 @@ async function renderListsView() {
           if (i <= 0) return;
           try {
             await listApi.swap(detail.list_id, items[i - 1].album_id, items[i].album_id);
-            toast('已通过存储过程 sp_swap_list_items 原子交换顺序');
+            toast('已通过存储过程 swap_list_items（DEFERRABLE 延迟约束）原子交换顺序');
             renderListsView();
           } catch (error) { toast(error.message); }
         })
@@ -677,7 +677,7 @@ async function renderListsView() {
           if (i >= items.length - 1) return;
           try {
             await listApi.swap(detail.list_id, items[i].album_id, items[i + 1].album_id);
-            toast('已通过存储过程 sp_swap_list_items 原子交换顺序');
+            toast('已通过存储过程 swap_list_items（DEFERRABLE 延迟约束）原子交换顺序');
             renderListsView();
           } catch (error) { toast(error.message); }
         })
@@ -823,7 +823,7 @@ function bindCatalogCrudButtons(kind) {
 async function deleteCatalogEntity(kind, id) {
   if (!state.user) { openAuthModal(); toast('请先登录后再删除资料'); return; }
   const labelMap = { album: '专辑', artist: '艺人', label: '唱片公司', song: '歌曲作品' };
-  if (!confirm(`确认删除该${labelMap[kind]}（ID=${id}）？\n若仍被外键引用，MySQL RESTRICT 约束将自动拦截删除。`)) return;
+  if (!confirm(`确认删除该${labelMap[kind]}（ID=${id}）？\n若仍被外键引用，PostgreSQL RESTRICT 约束将自动拦截删除。`)) return;
   try {
     if (kind === 'album') await albumApi.remove(id);
     else if (kind === 'artist') await artistApi.remove(id);
@@ -1012,8 +1012,8 @@ async function renderWallDisplayView() {
     displayWall.setAlbums(items);
     $('#wallCount').textContent = `展示 ${items.length} / ${totalAll} 张收藏`;
     $('#wallFilterSummary').textContent = f.minRating !== ''
-      ? `MySQL 原生 SQL 筛选：评分 ≥ ${Number(f.minRating).toFixed(1)}（自动排除未评分唱片）`
-      : '筛选结果来自 MySQL 原生 SQL 查询，并实时应用于全屏展示与 PNG 导出';
+      ? `PostgreSQL 原生 SQL 筛选：评分 ≥ ${Number(f.minRating).toFixed(1)}（自动排除未评分唱片）`
+      : '筛选结果来自 PostgreSQL 原生 SQL 查询，并实时应用于全屏展示与 PNG 导出';
     $('#wallEmpty').hidden = items.length > 0;
     $('#displayCanvas').hidden = !items.length;
     $('#exportWallBtn').disabled = !items.length;
@@ -1315,15 +1315,15 @@ async function setView(view) {
   }
 
   const meta = {
-    home: ['聆听空间', '连接公开音乐库与本地 MySQL 关系库。'],
-    wall: ['我的唱片墙', '所有收藏查询均通过 MySQL 8.4 原生 SQL 执行，支持多条件组合筛选。'],
+    home: ['聆听空间', '连接公开音乐库与本地 PostgreSQL 关系库。'],
+    wall: ['我的唱片墙', '所有收藏查询均通过 PostgreSQL 原生 SQL 执行，支持多条件组合筛选。'],
     discover: ['发现与导入', '从 MusicBrainz / Apple Music 检索并单事务导入本地关系库，或浏览共享本地曲库。'],
     listened: ['听过的唱片', '已标记为 listened 的个人收藏，可设置 0–10 分评价。'],
     wish: ['想听清单', '已标记为 wish 的个人收藏（遵循数据库约束：想听状态不可评分）。'],
-    lists: ['专题清单', 'E6 独立实体：支持空清单、包含本地未收藏专辑，以及通过存储过程原子重排顺序。'],
+    lists: ['专题清单', 'E6 独立实体：支持空清单、包含本地未收藏专辑，以及通过 DEFERRABLE 延迟唯一约束原子重排顺序。'],
     catalog: ['资料库管理', '完整原生 SQL 增删改查：管理共享逻辑专辑、艺人、唱片公司与歌曲作品。'],
-    rankings: ['排行与审计', 'CTE 去重统计艺人/厂牌/清单排行，并展示触发器自动写入的收藏变更审计快照。'],
-    filters: ['范围筛选', '使用 0–10 双滑块与多维组合条件实时检索你的 MySQL 收藏库。'],
+    rankings: ['排行与审计', 'CTE 去重统计艺人/厂牌/清单排行，并展示触发器自动写入的 JSONB 收藏变更审计快照。'],
+    filters: ['范围筛选', '使用 0–10 双滑块与多维组合条件实时检索你的 PostgreSQL 收藏库。'],
     display: ['墙面展示', '让收藏的唱片缓慢流动，支持暂停、全屏与 PNG 截图导出。']
   }[view] || ['我的唱片墙', ''];
 
@@ -1388,15 +1388,15 @@ function openAuthModal(mode = 'login') {
 
 async function openSettingsModal() {
   $('#settingsDialog').showModal();
-  $('#dbSummaryText').textContent = '正在读取 MySQL 8.4 表统计…';
+  $('#dbSummaryText').textContent = '正在读取 PostgreSQL 表统计…';
   const status = await checkDbStatus();
   if (!status) {
-    $('#dbSummaryText').textContent = `无法连接 MySQL：${state.dbError}`;
+    $('#dbSummaryText').textContent = `无法连接 PostgreSQL：${state.dbError}`;
     $('#dbTableCounts').innerHTML = '';
     return;
   }
   $('#dbSummaryText').textContent =
-    `已连接 MySQL ${status.version} · 数据库 ${status.database} · ${status.entityCount} 个独立业务实体 / ${status.businessTableCount} 张业务表 + ${status.auditTableCount} 张技术审计表（零 ORM 原生 SQL）`;
+    `已连接 PostgreSQL ${status.version} · 数据库 ${status.database}（schema: ${status.schema || 'album_wall'}） · ${status.entityCount} 个独立业务实体 / ${status.businessTableCount} 张业务表 + ${status.auditTableCount} 张 JSONB 审计表（零 ORM 原生 SQL）`;
   $('#dbTableCounts').innerHTML = Object.entries(status.counts)
     .map(([tbl, cnt]) => `<div class="table-count-cell"><code>${esc(tbl)}</code><strong>${cnt}</strong></div>`)
     .join('');
@@ -1650,7 +1650,7 @@ function bindEvents() {
     if (!albumId || !state.activeListId) return;
     try {
       await listApi.addItem(state.activeListId, albumId);
-      toast('已通过 sp_add_album_to_list 加入专题清单');
+      toast('已通过 add_album_to_list 加入专题清单');
       await renderListsView();
     } catch (error) { toast(error.message); }
   });
@@ -1691,7 +1691,7 @@ function bindEvents() {
     try {
       await collectionApi.upsert(album.album_id, { status, rating, review });
       $('#albumDialog').close();
-      toast('收藏已保存（已触发 sp_set_collection 与审计记录）');
+      toast('收藏已保存（已触发 set_collection 与 JSONB 审计记录）');
       await Promise.all([refreshStats(), renderCurrentView()]);
     } catch (error) {
       $('#recordError').textContent = error.message;
@@ -1746,7 +1746,7 @@ function bindEvents() {
   $('#deleteAlbumBtn').addEventListener('click', async () => {
     const album = state.editingDetail;
     if (!album) return;
-    if (!confirm(`确认删除专辑《${album.title}》？\n如果已被收藏或清单引用，MySQL 外键 RESTRICT 将自动阻止删除。`)) return;
+    if (!confirm(`确认删除专辑《${album.title}》？\n如果已被收藏或清单引用，PostgreSQL 外键 RESTRICT 将自动阻止删除。`)) return;
     try {
       await albumApi.remove(album.album_id);
       $('#albumDialog').close();
@@ -1945,7 +1945,7 @@ function bindEvents() {
       const data = await dbApi.exportBackup();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const saved = await downloadBlob(blob, `album-wall-${state.user.username}-${new Date().toISOString().slice(0, 10)}.json`);
-      if (saved) toast('已从 MySQL 导出 JSON 备份');
+      if (saved) toast('已从 PostgreSQL 导出 JSON 备份');
     } catch (error) {
       toast('导出失败：' + error.message);
     }

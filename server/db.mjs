@@ -1,184 +1,175 @@
 import { readFile } from 'node:fs/promises';
-import mysql from 'mysql2/promise';
+import pg from 'pg';
 import { ApiError } from './musicbrainz.mjs';
 
+// Parse PostgreSQL bigint (OID 20) and numeric (OID 1700) into JS numbers for clean JSON serialization.
+pg.types.setTypeParser(20, val => (val === null ? null : Number(val)));
+pg.types.setTypeParser(1700, val => (val === null ? null : Number(val)));
+
+const { Pool, Client } = pg;
+
 export function dbConfigFromEnv(overrides = {}) {
+  const schema = String(overrides.schema ?? process.env.PGSCHEMA ?? 'album_wall').replace(/[^a-zA-Z0-9_]/g, '') || 'album_wall';
   return {
-    host: overrides.host ?? process.env.MYSQL_HOST ?? '127.0.0.1',
-    port: Number(overrides.port ?? process.env.MYSQL_PORT ?? 3306),
-    user: overrides.user ?? process.env.MYSQL_USER ?? 'root',
-    password: overrides.password ?? process.env.MYSQL_PASSWORD ?? '',
-    database: overrides.database ?? process.env.MYSQL_DATABASE ?? 'album_wall',
-    charset: 'utf8mb4',
-    decimalNumbers: true,
-    dateStrings: true,
-    waitForConnections: true,
-    connectionLimit: Number(overrides.connectionLimit ?? 10),
-    queueLimit: 0,
-    multipleStatements: false
+    host: overrides.host ?? process.env.PGHOST ?? '127.0.0.1',
+    port: Number(overrides.port ?? process.env.PGPORT ?? 5432),
+    user: overrides.user ?? process.env.PGUSER ?? 'postgres',
+    password: overrides.password ?? process.env.PGPASSWORD ?? '',
+    database: overrides.database ?? process.env.PGDATABASE ?? 'album_wall',
+    schema,
+    max: Number(overrides.max ?? 10),
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+    options: `-c search_path=${schema},public`
   };
 }
 
-// Parse MySQL SQL scripts supporting DELIMITER changes (e.g. triggers, procedures, functions).
-export function splitSqlStatements(sqlText) {
-  const lines = String(sqlText || '').replace(/\r\n/g, '\n').split('\n');
-  let delimiter = ';';
-  let buffer = '';
-  const statements = [];
-
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('--')) continue;
-    const delimMatch = /^DELIMITER\s+(\S+)$/i.exec(trimmed);
-    if (delimMatch) {
-      if (buffer.trim()) {
-        statements.push(buffer.trim());
-        buffer = '';
-      }
-      delimiter = delimMatch[1];
-      continue;
-    }
-    buffer += rawLine + '\n';
-    if (delimiter === ';') {
-      if (trimmed.endsWith(';')) {
-        const stmt = buffer.trim().slice(0, -1).trim();
-        if (stmt) statements.push(stmt);
-        buffer = '';
-      }
-    } else if (trimmed.endsWith(delimiter)) {
-      const idx = buffer.lastIndexOf(delimiter);
-      const stmt = buffer.slice(0, idx).trim();
-      if (stmt) statements.push(stmt);
-      buffer = '';
-    }
-  }
-  if (buffer.trim()) {
-    const stmt = buffer.trim().endsWith(delimiter)
-      ? buffer.trim().slice(0, -delimiter.length).trim()
-      : buffer.trim();
-    if (stmt) statements.push(stmt);
-  }
-  return statements;
-}
-
-export function mapMysqlError(error) {
+export function mapPgError(error) {
   if (error instanceof ApiError) return error;
-  const code = error?.errno || error?.code;
-  const message = String(error?.sqlMessage || error?.message || '');
+  const code = String(error?.code || '');
+  const constraint = String(error?.constraint || '');
+  const detail = String(error?.detail || '');
+  const message = String(error?.message || '');
 
-  if (code === 1644 || error?.sqlState === '45000') {
+  // Stored procedure / parameter validation errors
+  if (code === '22023' || code === 'P0001') {
     return new ApiError(400, message || '业务规则校验未通过');
   }
-  if (code === 1062 || code === 'ER_DUP_ENTRY') {
-    if (message.includes('uq_app_user_username')) return new ApiError(409, '该用户名已被注册');
-    if (message.includes('uq_list_user_name')) return new ApiError(409, '你已经创建过同名专题清单');
-    if (message.includes('uq_list_item_order')) return new ApiError(409, '专题清单内展示顺序冲突');
-    if (message.includes('album_list_item.PRIMARY')) return new ApiError(409, '该专辑已存在于此专题清单中');
-    if (message.includes('album_song.PRIMARY')) return new ApiError(409, '该专辑的同一碟号与曲序位置已存在曲目');
-    if (message.includes('album_artist.PRIMARY')) return new ApiError(409, '该艺人在此专辑的相同角色已存在');
-    if (message.includes('album_label.PRIMARY')) return new ApiError(409, '该唱片公司在此专辑的相同角色已存在');
-    if (message.includes('collection_record.PRIMARY')) return new ApiError(409, '该专辑已在你的收藏记录中');
-    if (message.includes('uq_album_external')) return new ApiError(409, '该外部来源专辑已导入本地数据库');
-    if (message.includes('uq_artist_external')) return new ApiError(409, '该外部来源艺人已存在');
-    if (message.includes('uq_label_external')) return new ApiError(409, '该外部来源唱片公司已存在');
-    if (message.includes('uq_song_external')) return new ApiError(409, '该外部来源歌曲作品已存在');
+
+  // Unique constraint violations
+  if (code === '23505') {
+    if (constraint.includes('username')) return new ApiError(409, '该用户名已被注册');
+    if (constraint.includes('uq_list_user_name')) return new ApiError(409, '你已经创建过同名专题清单');
+    if (constraint.includes('album_list_item_order_unique')) return new ApiError(409, '专题清单内展示顺序冲突');
+    if (constraint.includes('album_list_item_pkey')) return new ApiError(409, '该专辑已存在于此专题清单中');
+    if (constraint.includes('album_song_pkey')) return new ApiError(409, '该专辑的同一碟号与曲序位置已存在曲目');
+    if (constraint.includes('album_artist_pkey')) return new ApiError(409, '该艺人在此专辑的相同角色已存在');
+    if (constraint.includes('album_label_pkey')) return new ApiError(409, '该唱片公司在此专辑的相同角色已存在');
+    if (constraint.includes('collection_record_pkey')) return new ApiError(409, '该专辑已在你的收藏记录中');
+    if (constraint.includes('uq_album_external')) return new ApiError(409, '该外部来源专辑已导入本地数据库');
+    if (constraint.includes('uq_artist_external')) return new ApiError(409, '该外部来源艺人已存在');
+    if (constraint.includes('uq_label_external')) return new ApiError(409, '该外部来源唱片公司已存在');
+    if (constraint.includes('uq_song_external')) return new ApiError(409, '该外部来源歌曲作品已存在');
     return new ApiError(409, '数据唯一性约束冲突：记录已存在');
   }
-  if (code === 1451 || code === 'ER_ROW_IS_REFERENCED_2') {
-    if (message.includes('fk_cr_album')) return new ApiError(409, '该专辑已被用户收藏引用（外键 RESTRICT 保护），无法删除');
-    if (message.includes('fk_ali_album')) return new ApiError(409, '该专辑已被专题清单引用（外键 RESTRICT 保护），无法删除');
-    if (message.includes('fk_aa_artist')) return new ApiError(409, '该艺人仍关联有专辑资料（外键 RESTRICT 保护），无法删除');
-    if (message.includes('fk_al_label')) return new ApiError(409, '该唱片公司仍关联有专辑资料（外键 RESTRICT 保护），无法删除');
-    if (message.includes('fk_as_song')) return new ApiError(409, '该歌曲仍被专辑曲目表收录（外键 RESTRICT 保护），无法删除');
-    return new ApiError(409, '该记录仍被其他业务数据引用（外键 RESTRICT 保护），无法直接删除');
-  }
-  if (code === 1452 || code === 'ER_NO_REFERENCED_ROW_2') {
+
+  // Foreign key violations (distinguish RESTRICT on DELETE vs missing parent on INSERT/UPDATE)
+  if (code === '23503') {
+    const isDeleteRestrict = detail.includes('is still referenced') || message.includes('update or delete on table');
+    if (isDeleteRestrict) {
+      if (constraint.includes('collection_record_album_id')) return new ApiError(409, '该专辑已被用户收藏引用（外键 RESTRICT 保护），无法删除');
+      if (constraint.includes('album_list_item_album_id')) return new ApiError(409, '该专辑已被专题清单引用（外键 RESTRICT 保护），无法删除');
+      if (constraint.includes('album_artist_artist_id')) return new ApiError(409, '该艺人仍关联有专辑资料（外键 RESTRICT 保护），无法删除');
+      if (constraint.includes('album_label_label_id')) return new ApiError(409, '该唱片公司仍关联有专辑资料（外键 RESTRICT 保护），无法删除');
+      if (constraint.includes('album_song_song_id')) return new ApiError(409, '该歌曲仍被专辑曲目表收录（外键 RESTRICT 保护），无法删除');
+      return new ApiError(409, '该记录仍被其他业务数据引用（外键 RESTRICT 保护），无法直接删除');
+    }
     return new ApiError(404, '关联的目标记录不存在（外键校验失败）');
   }
-  if (code === 3819 || code === 'ER_CHECK_CONSTRAINT_VIOLATED') {
-    if (message.includes('chk_cr_status_consistency')) return new ApiError(400, '收藏状态约束冲突：想听（wish）状态不可评分且听过时间必须为空，听过状态必须有听过时间');
-    if (message.includes('chk_cr_rating_range')) return new ApiError(400, '评分必须在 0.0 至 10.0 之间且以 0.5 为步进');
-    if (message.includes('chk_album_year')) return new ApiError(400, '首发年份必须在 1000 至 2100 之间');
-    if (message.includes('chk_album_type')) return new ApiError(400, '专辑类型必须为 album / ep / single / compilation / other');
-    if (message.includes('chk_as_disc_pos') || message.includes('chk_as_track_pos')) return new ApiError(400, '碟号与曲序必须为正整数');
-    if (message.includes('chk_as_duration_nonneg')) return new ApiError(400, '曲目时长不能为负数');
-    if (message.includes('nonblank')) return new ApiError(400, '必填名称或标题不能为空白字符');
-    if (message.includes('ext_pair')) return new ApiError(400, '外部来源与外部标识必须同时为空或同时非空');
-    return new ApiError(400, '数据库 CHECK 约束校验未通过：' + message);
+
+  // CHECK constraint violations
+  if (code === '23514') {
+    if (constraint.includes('collection_status_consistency')) {
+      return new ApiError(400, '收藏状态约束冲突：想听（wish）状态不可评分且听过时间必须为空，听过状态必须有听过时间');
+    }
+    if (constraint.includes('chk_cr_rating_range')) {
+      return new ApiError(400, '评分必须在 0.0 至 10.0 之间且以 0.5 为步进');
+    }
+    if (constraint.includes('chk_album_year')) return new ApiError(400, '首发年份必须在 1000 至 2100 之间');
+    if (constraint.includes('chk_album_type')) return new ApiError(400, '专辑类型必须为 album / ep / single / compilation / other');
+    if (constraint.includes('chk_as_disc_pos') || constraint.includes('chk_as_track_pos')) return new ApiError(400, '碟号与曲序必须为正整数');
+    if (constraint.includes('chk_as_duration_nonneg')) return new ApiError(400, '曲目时长不能为负数');
+    if (constraint.includes('ext_pair') || constraint.includes('ext_nonblank')) {
+      return new ApiError(400, '外部来源与外部标识必须同时为空或同时非空且非空白');
+    }
+    return new ApiError(400, '数据库 CHECK 约束校验未通过：' + (constraint || message));
   }
-  if (code === 'ECONNREFUSED' || code === 'ER_ACCESS_DENIED_ERROR' || code === 'ER_BAD_DB_ERROR') {
-    return new ApiError(503, `数据库连接不可用（${code}）：请确认 MySQL 8.4 服务已启动并已执行建库脚本`);
+
+  // Invalid numeric / text syntax
+  if (code === '22P02') {
+    return new ApiError(400, '输入参数数据类型格式不正确');
   }
+
+  // Connection / auth / missing DB errors
+  if (code === 'ECONNREFUSED' || code === '28P01' || code === '3D000' || code === '42P01') {
+    return new ApiError(503, `PostgreSQL 数据库不可用（${code}）：请确认 PostgreSQL 16/17 服务已启动、.env 密码正确并已运行 npm.cmd run db:init`);
+  }
+
   return error;
 }
 
 export function createDatabase(configOverrides = {}) {
   const config = dbConfigFromEnv(configOverrides);
-  const pool = mysql.createPool(config);
+  const pool = new Pool(config);
+  pool.on('error', err => {
+    console.warn('[pg-pool]', err.message);
+  });
 
   async function query(sql, params = []) {
     try {
-      const [rows] = await pool.query(sql, params);
-      return rows;
+      const res = await pool.query(sql, params);
+      return res.rows;
     } catch (error) {
-      throw mapMysqlError(error);
+      throw mapPgError(error);
     }
   }
 
   async function queryOne(sql, params = []) {
     const rows = await query(sql, params);
-    return Array.isArray(rows) ? (rows[0] ?? null) : null;
+    return rows[0] ?? null;
   }
 
   async function execute(sql, params = []) {
     try {
-      const [result] = await pool.execute(sql, params);
-      return result;
+      const res = await pool.query(sql, params);
+      return { rowCount: res.rowCount ?? 0, rows: res.rows };
     } catch (error) {
-      throw mapMysqlError(error);
+      throw mapPgError(error);
     }
   }
 
   async function withTransaction(fn) {
-    const conn = await pool.getConnection();
+    const client = await pool.connect();
     try {
-      await conn.beginTransaction();
+      await client.query('BEGIN');
       const tx = {
         async query(sql, params = []) {
           try {
-            const [rows] = await conn.query(sql, params);
-            return rows;
+            const res = await client.query(sql, params);
+            return res.rows;
           } catch (error) {
-            throw mapMysqlError(error);
+            throw mapPgError(error);
           }
         },
         async queryOne(sql, params = []) {
           const rows = await tx.query(sql, params);
-          return Array.isArray(rows) ? (rows[0] ?? null) : null;
+          return rows[0] ?? null;
         },
         async execute(sql, params = []) {
           try {
-            const [result] = await conn.execute(sql, params);
-            return result;
+            const res = await client.query(sql, params);
+            return { rowCount: res.rowCount ?? 0, rows: res.rows };
           } catch (error) {
-            throw mapMysqlError(error);
+            throw mapPgError(error);
           }
         },
-        connection: conn
+        client
       };
       const value = await fn(tx);
-      await conn.commit();
+      await client.query('COMMIT');
       return value;
     } catch (error) {
-      try { await conn.rollback(); } catch { /* ignore rollback secondary error */ }
-      throw mapMysqlError(error);
+      try { await client.query('ROLLBACK'); } catch { /* ignore secondary rollback error */ }
+      throw mapPgError(error);
     } finally {
-      conn.release();
+      client.release();
     }
   }
 
   async function ping() {
-    const row = await queryOne('SELECT VERSION() AS version, DATABASE() AS current_db');
+    const row = await queryOne(
+      'SELECT version() AS full_version, current_setting(\'server_version\') AS version, current_database() AS current_db, current_schema() AS current_schema'
+    );
     return row;
   }
 
@@ -191,13 +182,15 @@ export function createDatabase(configOverrides = {}) {
     ];
     const counts = {};
     for (const table of tables) {
-      const row = await queryOne(`SELECT COUNT(*) AS cnt FROM \`${table}\``);
+      const row = await queryOne(`SELECT COUNT(*)::bigint AS cnt FROM ${config.schema}.${table}`);
       counts[table] = Number(row?.cnt || 0);
     }
     return {
-      dbms: 'MySQL',
+      dbms: 'PostgreSQL',
       version: info?.version || '',
+      fullVersion: info?.full_version || '',
       database: info?.current_db || config.database,
+      schema: info?.current_schema || config.schema,
       entityCount: 6,
       businessTableCount: 11,
       auditTableCount: 1,
@@ -212,43 +205,48 @@ export function createDatabase(configOverrides = {}) {
   return { config, pool, query, queryOne, execute, withTransaction, ping, schemaOverview, close };
 }
 
-// Execute a raw SQL script file against MySQL (optionally without specifying database yet, e.g. 01_schema.sql).
-export async function runSqlScriptFile(filePath, configOverrides = {}, { useDatabase = false } = {}) {
-  const baseConfig = dbConfigFromEnv(configOverrides);
-  const connConfig = {
-    host: baseConfig.host,
-    port: baseConfig.port,
-    user: baseConfig.user,
-    password: baseConfig.password,
-    charset: 'utf8mb4',
-    decimalNumbers: true,
-    dateStrings: true,
-    ...(useDatabase ? { database: baseConfig.database } : {})
-  };
-  const sqlText = await readFile(filePath, 'utf8');
-  const targetDb = baseConfig.database;
-  // Support running scripts against a custom test database name cleanly.
-  const rewritten = targetDb && targetDb !== 'album_wall'
-    ? sqlText
-        .replace(/CREATE DATABASE IF NOT EXISTS album_wall/gi, `CREATE DATABASE IF NOT EXISTS \`${targetDb}\``)
-        .replace(/USE album_wall;/gi, `USE \`${targetDb}\`;`)
-    : sqlText;
-  const statements = splitSqlStatements(rewritten);
-  const conn = await mysql.createConnection(connConfig);
-  const results = [];
+export async function ensureDatabaseExists(configOverrides = {}) {
+  const cfg = dbConfigFromEnv(configOverrides);
+  const dbName = cfg.database;
+  if (!/^[a-zA-Z0-9_]+$/.test(dbName)) {
+    throw new Error(`非法数据库名称：${dbName}`);
+  }
+  const adminClient = new Client({
+    host: cfg.host,
+    port: cfg.port,
+    user: cfg.user,
+    password: cfg.password,
+    database: 'postgres'
+  });
+  await adminClient.connect();
   try {
-    for (const stmt of statements) {
-      try {
-        const [rows] = await conn.query(stmt);
-        results.push({ sql: stmt.slice(0, 120), rows });
-      } catch (error) {
-        // Ignore duplicate index errors when re-running 01_schema.sql idempotently
-        if (error?.errno === 1061 && /^CREATE INDEX/i.test(stmt)) continue;
-        throw error;
-      }
+    const exists = await adminClient.query('SELECT 1 FROM pg_database WHERE datname = $1', [dbName]);
+    if (exists.rowCount === 0) {
+      await adminClient.query(`CREATE DATABASE "${dbName}" ENCODING 'UTF8'`);
+      return { created: true, database: dbName };
     }
-    return results;
+    return { created: false, database: dbName };
   } finally {
-    await conn.end();
+    await adminClient.end();
+  }
+}
+
+export async function runSqlScriptFile(filePath, configOverrides = {}) {
+  const cfg = dbConfigFromEnv(configOverrides);
+  const sqlText = await readFile(filePath, 'utf8');
+  const client = new Client({
+    host: cfg.host,
+    port: cfg.port,
+    user: cfg.user,
+    password: cfg.password,
+    database: cfg.database,
+    options: cfg.options
+  });
+  await client.connect();
+  try {
+    const res = await client.query(sqlText);
+    return Array.isArray(res) ? res : [res];
+  } finally {
+    await client.end();
   }
 }

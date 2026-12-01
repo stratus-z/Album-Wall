@@ -119,16 +119,16 @@ export function createApp({
       // ---- 基础健康检查与配置 ----
       if (path === '/api/sync' && method === 'POST') {
         req.resume();
-        return json(res, 501, { code: 'CLOUD_NOT_CONFIGURED', error: '当前系统已升级为本地 MySQL 8.4 原生 SQL 数据库模式，无需 Supabase 云同步。' });
+        return json(res, 501, { code: 'CLOUD_NOT_CONFIGURED', error: '当前系统已升级为本地 PostgreSQL 原生 SQL 数据库模式，无需 Supabase 云同步。' });
       }
       if (path === '/api/health' && (method === 'GET' || method === 'HEAD')) {
-        return json(res, 200, { ok: true, service: 'album-wall', version: '2.0.0', dbms: 'MySQL 8.4' });
+        return json(res, 200, { ok: true, service: 'album-wall', version: '2.0.0', dbms: 'PostgreSQL' });
       }
       if (path === '/api/config' && (method === 'GET' || method === 'HEAD')) {
         return json(res, 200, {
-          storage: 'mysql',
+          storage: 'postgresql',
           database: {
-            engine: 'MySQL 8.4',
+            engine: 'PostgreSQL 16/17',
             nativeSql: true,
             ormUsed: false,
             entities: 6,
@@ -171,7 +171,7 @@ export function createApp({
         return res.end(method === 'HEAD' ? undefined : await readFile(resolve(workspaceRoot, 'cover-placeholder.svg')));
       }
 
-      // ---- MySQL 8.4 数据库状态总览 ----
+      // ---- PostgreSQL 数据库状态总览 ----
       if (path === '/api/db/status' && method === 'GET') {
         const overview = await getDb().schemaOverview();
         return json(res, 200, { ok: true, ...overview });
