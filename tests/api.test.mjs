@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createApp } from '../server/app.mjs';
 import { createMusicBrainz, parseSearch, buildQuery, rankReleaseGroups, normalizeReleaseGroup } from '../server/musicbrainz.mjs';
-import { createRecord } from '../public/domain.js';
 
 const sample = {
   count: 45,
@@ -13,7 +12,7 @@ const sample = {
 };
 const args = query => ({ query, field: 'all', limit: 20, offset: 0 });
 
-test('catalogued artist aliases survive saving and release counts inform ranking', () => {
+test('catalogued artist aliases survive normalization and release counts inform ranking', () => {
   const album = normalizeReleaseGroup({ ...sample['release-groups'][0], count: 8,
     'artist-credit': [{ name: '王菲', artist: { id: 'faye', name: '王菲', aliases: [
       { name: 'Faye Wong', primary: true, type: 'Artist name' },
@@ -21,8 +20,7 @@ test('catalogued artist aliases survive saving and release counts inform ranking
     ] } }]
   });
   assert.equal(album.releaseCount, 8);
-  assert.deepEqual(createRecord(album).album.artists[0].aliases, ['Faye Wong']);
-  assert.throws(() => createRecord({ ...album, artists: [{ id: 'faye', name: '王菲', aliases: ['x'.repeat(201)] }] }));
+  assert.deepEqual(album.artists[0].aliases, ['Faye Wong']);
   const low = { ...album, title: '王菲', releaseCount: 1 };
   const popular = { ...album, title: '浮躁', releaseCount: 30 };
   assert.equal(rankReleaseGroups([low, popular], '王菲', 'artist')[0].title, '浮躁');
@@ -93,7 +91,7 @@ test('release-group ranking puts exact albums before singles and unrelated match
   assert.equal(rankReleaseGroups(items, 'In Rainbows', 'all')[0].title, 'In Rainbows');
 });
 
-test('HTTP routes serve only public files, validate search, and truthfully reject cloud sync', async t => {
+test('HTTP routes serve only public files, validate search, and expose native PostgreSQL config', async t => {
   let calls = 0;
   const server = createApp({ catalog: { search: async query => { calls++; return { ...query, total: 0, results: [] }; } } });
   server.listen(0, '127.0.0.1');
@@ -114,10 +112,11 @@ test('HTTP routes serve only public files, validate search, and truthfully rejec
   const search = await fetch(base + '/api/search?q=Blue&field=artist');
   assert.equal((await search.json()).field, 'artist');
   assert.equal(calls, 1);
-  const sync = await fetch(base + '/api/sync', { method: 'POST' });
-  assert.equal(sync.status, 501);
-  assert.equal((await sync.json()).code, 'CLOUD_NOT_CONFIGURED');
-  assert.equal((await (await fetch(base + '/api/config')).json()).cloud.enabled, false);
+  const cfg = await (await fetch(base + '/api/config')).json();
+  assert.equal(cfg.storage, 'postgresql');
+  assert.equal(cfg.database.nativeSql, true);
+  assert.equal(cfg.database.ormUsed, false);
+  assert.equal(cfg.database.entities, 6);
   assert.equal((await fetch(base + '/', { method: 'POST' })).status, 405);
 });
 

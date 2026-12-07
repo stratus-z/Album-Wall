@@ -451,6 +451,7 @@ body { background: var(--paper); }
 .catalog-toolbar { display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-bottom: 14px; }
 .catalog-toolbar input { flex: 1; max-width: 380px; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
+.relation-table-wrap { margin-top: 14px; }
 .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .data-table th, .data-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
 .data-table th { background: #f3f5f2; color: var(--muted); font-weight: 600; font-size: 11px; white-space: nowrap; }

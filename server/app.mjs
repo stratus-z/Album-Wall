@@ -12,10 +12,12 @@ import {
   authenticateUser,
   buildClearSessionCookie,
   buildSessionCookie,
+  deleteUserAccount,
   extractSession,
   getUserById,
   registerUser,
-  signSessionToken
+  signSessionToken,
+  updateUserProfile
 } from './auth.mjs';
 import * as repo from './repository.mjs';
 
@@ -117,10 +119,6 @@ export function createApp({
       const path = url.pathname;
 
       // ---- 基础健康检查与配置 ----
-      if (path === '/api/sync' && method === 'POST') {
-        req.resume();
-        return json(res, 501, { code: 'CLOUD_NOT_CONFIGURED', error: '当前系统已升级为本地 PostgreSQL 原生 SQL 数据库模式，无需 Supabase 云同步。' });
-      }
       if (path === '/api/health' && (method === 'GET' || method === 'HEAD')) {
         return json(res, 200, { ok: true, service: 'album-wall', version: '2.0.0', dbms: 'PostgreSQL' });
       }
@@ -134,8 +132,7 @@ export function createApp({
             entities: 6,
             businessTables: 11,
             auditTables: 1
-          },
-          cloud: { enabled: false, provider: 'supabase' }
+          }
         });
       }
 
@@ -200,6 +197,19 @@ export function createApp({
         const user = await getUserById(getDb(), session.userId);
         if (!user) return json(res, 200, { authenticated: false, user: null }, { 'Set-Cookie': buildClearSessionCookie() });
         return json(res, 200, { authenticated: true, user });
+      }
+      if (path === '/api/auth/me' && method === 'PUT') {
+        const session = requireAuth(req);
+        const body = await readJsonBody(req);
+        const user = await updateUserProfile(getDb(), session.userId, body);
+        const token = signSessionToken(user, { secret: sessionSecret });
+        return json(res, 200, { user, token }, { 'Set-Cookie': buildSessionCookie(token) });
+      }
+      if (path === '/api/auth/me' && method === 'DELETE') {
+        const session = requireAuth(req);
+        const body = await readJsonBody(req);
+        const result = await deleteUserAccount(getDb(), session.userId, body);
+        return json(res, 200, result, { 'Set-Cookie': buildClearSessionCookie() });
       }
 
       // ---- 个人收藏、组合查询、统计排行与审计日志（全部绑定会话 userId） ----

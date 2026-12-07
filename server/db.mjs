@@ -79,6 +79,9 @@ export function mapPgError(error) {
     if (constraint.includes('chk_album_type')) return new ApiError(400, '专辑类型必须为 album / ep / single / compilation / other');
     if (constraint.includes('chk_as_disc_pos') || constraint.includes('chk_as_track_pos')) return new ApiError(400, '碟号与曲序必须为正整数');
     if (constraint.includes('chk_as_duration_nonneg')) return new ApiError(400, '曲目时长不能为负数');
+    if (constraint.includes('chk_artist_country') || constraint.includes('chk_label_country')) {
+      return new ApiError(400, '国家/地区代码须为 2 位大写英文字母（如 CN、US、JP、GB）');
+    }
     if (constraint.includes('ext_pair') || constraint.includes('ext_nonblank')) {
       return new ApiError(400, '外部来源与外部标识必须同时为空或同时非空且非空白');
     }

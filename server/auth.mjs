@@ -137,3 +137,44 @@ export async function getUserById(db, userId) {
     [userId]
   );
 }
+
+export async function updateUserProfile(db, userId, { username, currentPassword, newPassword }) {
+  const existing = await db.queryOne(
+    'SELECT user_id, username, password_hash FROM app_user WHERE user_id = $1',
+    [userId]
+  );
+  if (!existing) throw new ApiError(404, '用户不存在');
+
+  const nextUsername = username !== undefined && String(username).trim() !== ''
+    ? validateUsername(username)
+    : existing.username;
+
+  let nextHash = existing.password_hash;
+  if (newPassword !== undefined && String(newPassword) !== '') {
+    if (!currentPassword || !verifyPassword(currentPassword, existing.password_hash)) {
+      throw new ApiError(401, '修改密码时必须提供正确的当前密码');
+    }
+    nextHash = hashPassword(newPassword);
+  }
+
+  return db.queryOne(
+    `UPDATE app_user
+     SET username = $1, password_hash = $2
+     WHERE user_id = $3
+     RETURNING user_id, username, created_at, updated_at`,
+    [nextUsername, nextHash, userId]
+  );
+}
+
+export async function deleteUserAccount(db, userId, { password }) {
+  const existing = await db.queryOne(
+    'SELECT user_id, password_hash FROM app_user WHERE user_id = $1',
+    [userId]
+  );
+  if (!existing) throw new ApiError(404, '用户不存在');
+  if (!password || !verifyPassword(password, existing.password_hash)) {
+    throw new ApiError(401, '密码验证未通过，已取消注销账号');
+  }
+  await db.execute('DELETE FROM app_user WHERE user_id = $1', [userId]);
+  return { deleted: true, user_id: userId };
+}

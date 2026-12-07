@@ -420,6 +420,18 @@
     </form>
   </dialog>
 
+  <!-- 关联专辑 / 收录位置查看弹窗（展示 E2/E4/E5 反向关联索引查询） -->
+  <dialog id="relationDialog" class="modal wide-modal" aria-labelledby="relationDialogTitle">
+    <button class="icon-btn modal-close" data-close="relationDialog" aria-label="关闭关联详情">×</button>
+    <div class="eyebrow" id="relationDialogEyebrow">INDEXED REVERSE LOOKUP</div>
+    <h2 id="relationDialogTitle">关联详情</h2>
+    <p id="relationDialogMeta" class="muted-text"></p>
+    <div id="relationDialogBody" class="table-wrap relation-table-wrap"></div>
+    <div class="modal-actions">
+      <button type="button" class="secondary" data-close="relationDialog">关闭</button>
+    </div>
+  </dialog>
+
   <!-- 登录 / 注册弹窗（E1 app_user） -->
   <dialog id="authDialog" class="modal settings-modal" aria-labelledby="authHeading">
     <button class="icon-btn modal-close" data-close="authDialog" aria-label="关闭登录窗口">×</button>
@@ -427,9 +439,17 @@
     <h2 id="authHeading">账号登录与切换</h2>
     <div id="authSignedInBox" class="settings-block" hidden>
       <p>当前已登录为 <strong id="authCurrentName"></strong>（用户 ID：<code id="authCurrentId"></code>）。每个用户的个人收藏、专题清单与审计日志在数据库与服务端严格隔离。</p>
-      <div class="button-row">
-        <button type="button" class="secondary" id="logoutBtn">退出当前账号</button>
-      </div>
+      <form id="profileUpdateForm" class="cloud-form">
+        <label>修改用户名（UPDATE app_user）<input id="profileNewUsername" minlength="2" maxlength="64" placeholder="留空则保持当前用户名"></label>
+        <label>当前密码（修改密码时必填）<input id="profileCurrentPassword" type="password" maxlength="128" placeholder="仅修改用户名时可留空"></label>
+        <label>新密码（可选，4–128 位）<input id="profileNewPassword" type="password" minlength="4" maxlength="128" placeholder="留空则不修改密码"></label>
+        <p class="form-error" id="profileError" role="alert" hidden></p>
+        <div class="button-row wrap-row">
+          <button type="submit" class="primary small-btn">保存账号修改</button>
+          <button type="button" class="secondary small-btn" id="logoutBtn">退出当前账号</button>
+          <button type="button" class="secondary small-btn danger-outline" id="deleteAccountBtn">注销账号（级联清理）</button>
+        </div>
+      </form>
     </div>
     <div class="tab-bar">
       <button type="button" class="filter active" data-auth-mode="login">登录账号</button>

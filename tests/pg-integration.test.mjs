@@ -105,7 +105,11 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
     await instance.stop();
   });
 
-  // 1. Execute all 5 native PostgreSQL scripts in order
+  // 1. Execute all 5 native PostgreSQL scripts in order (and verify 01_schema.sql idempotently upgrades older tables)
+  await runSqlScriptFile(resolve(sqlDir, '01_schema.sql'), instance.config);
+  db = createDatabase(instance.config);
+  await db.execute('ALTER TABLE artist DROP CONSTRAINT chk_artist_country');
+  await db.execute('ALTER TABLE record_label DROP CONSTRAINT chk_label_country');
   await runSqlScriptFile(resolve(sqlDir, '01_schema.sql'), instance.config);
   await runSqlScriptFile(resolve(sqlDir, '02_routines.sql'), instance.config);
   await runSqlScriptFile(resolve(sqlDir, '03_seed.sql'), instance.config);
@@ -117,8 +121,6 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
     .find(row => row && typeof row === 'object' && 'check_result' in row);
   assert.ok(checkOutput, '05_check.sql should emit check_result');
   assert.match(checkOutput.check_result, /ALL CHECKS PASSED/);
-
-  db = createDatabase(instance.config);
 
   // 2. Verify schema inventory (6 entities + 5 M:N tables + 1 JSONB audit table = 12 base tables, 3 views, 8 triggers, 3 procs, 2 funcs, DEFERRABLE unique)
   const baseTables = await db.query(
@@ -256,12 +258,25 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   const album5Ops = history.data.items.filter(h => h.album_id === 5).map(h => h.operation);
   assert.deepEqual(album5Ops, ['DELETE', 'UPDATE', 'UPDATE', 'INSERT']);
 
-  // 8. Full CRUD for Artist / Label / Song / Album + FK RESTRICT & CASCADE
+  // 8. Full CRUD for Artist / Label / Song / Album + association edits + reverse lookups + FK RESTRICT & CASCADE
+  assert.equal((await apiJson(base, '/api/artists', {
+    method: 'POST', token: zhouToken, body: { primary_name: 'Bad Country Artist', country: '1a' }
+  })).status, 400);
+  assert.equal((await apiJson(base, '/api/labels', {
+    method: 'POST', token: zhouToken, body: { name: 'Bad Country Label', country: 'CHN' }
+  })).status, 400);
+
   const ar = await apiJson(base, '/api/artists', {
     method: 'POST', token: zhouToken, body: { primary_name: '测试乐队', local_name: '测试乐队', country: 'CN' }
   });
   assert.equal(ar.status, 201);
   const artistId = ar.data.artist.artist_id;
+
+  const arUpd = await apiJson(base, `/api/artists/${artistId}`, {
+    method: 'PUT', token: zhouToken, body: { primary_name: '测试乐队（修订）', local_name: '测试乐队', sort_name: 'CeShiYueDui', country: 'CN' }
+  });
+  assert.equal(arUpd.status, 200);
+  assert.equal(arUpd.data.artist.primary_name, '测试乐队（修订）');
 
   const lb = await apiJson(base, '/api/labels', {
     method: 'POST', token: zhouToken, body: { name: '独立厂牌X', country: 'CN', website: 'https://label-x.invalid' }
@@ -269,11 +284,23 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   assert.equal(lb.status, 201);
   const labelId = lb.data.label.label_id;
 
+  const lbUpd = await apiJson(base, `/api/labels/${labelId}`, {
+    method: 'PUT', token: zhouToken, body: { name: '独立厂牌X（修订）', country: 'JP', website: 'https://label-x2.invalid' }
+  });
+  assert.equal(lbUpd.status, 200);
+  assert.equal(lbUpd.data.label.country, 'JP');
+
   const sg = await apiJson(base, '/api/songs', {
     method: 'POST', token: zhouToken, body: { title: '重逢之歌', composer: '测试作曲', lyricist: '测试作词', language: 'zh' }
   });
   assert.equal(sg.status, 201);
   const songId = sg.data.song.song_id;
+
+  const sgUpd = await apiJson(base, `/api/songs/${songId}`, {
+    method: 'PUT', token: zhouToken, body: { title: '重逢之歌（修订）', composer: '测试作曲B', lyricist: '测试作词B', language: 'zh' }
+  });
+  assert.equal(sgUpd.status, 200);
+  assert.equal(sgUpd.data.song.composer, '测试作曲B');
 
   const alb = await apiJson(base, '/api/albums', {
     method: 'POST',
@@ -294,6 +321,59 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   const albumId = alb.data.album.album_id;
   assert.equal(alb.data.album.tracks.length, 2);
   assert.equal(alb.data.album.total_duration_sec, 445);
+
+  const albUpd = await apiJson(base, `/api/albums/${albumId}`, {
+    method: 'PUT',
+    token: zhouToken,
+    body: { title: '测试逻辑专辑（修订）', album_type: 'album', first_release_year: 2025, description: '更新说明' }
+  });
+  assert.equal(albUpd.status, 200);
+  assert.equal(albUpd.data.album.title, '测试逻辑专辑（修订）');
+
+  // Indexed reverse lookups for Artist / Label / Song
+  const arDetail = await apiJson(base, `/api/artists/${artistId}`);
+  assert.equal(arDetail.status, 200);
+  assert.equal(arDetail.data.artist.albums.length, 2); // primary + producer roles
+  const lbDetail = await apiJson(base, `/api/labels/${labelId}`);
+  assert.equal(lbDetail.status, 200);
+  assert.equal(lbDetail.data.label.albums.length, 1);
+  const sgDetail = await apiJson(base, `/api/songs/${songId}`);
+  assert.equal(sgDetail.status, 200);
+  assert.equal(sgDetail.data.song.appearances.length, 2);
+
+  // Association CRUD: album_artist / album_label / album_song update & delete
+  const unlinkProducer = await apiJson(base, `/api/albums/${albumId}/artists/${artistId}?role=producer`, {
+    method: 'DELETE', token: zhouToken
+  });
+  assert.equal(unlinkProducer.status, 200);
+  assert.equal(unlinkProducer.data.album.artists.length, 1);
+
+  const addProdLabel = await apiJson(base, `/api/albums/${albumId}/labels`, {
+    method: 'POST', token: zhouToken, body: { label_id: labelId, label_role: 'production' }
+  });
+  assert.equal(addProdLabel.status, 201);
+  assert.equal(addProdLabel.data.album.labels.length, 2);
+  const delProdLabel = await apiJson(base, `/api/albums/${albumId}/labels/${labelId}?role=production`, {
+    method: 'DELETE', token: zhouToken
+  });
+  assert.equal(delProdLabel.status, 200);
+  assert.equal(delProdLabel.data.album.labels.length, 1);
+
+  const updTrack = await apiJson(base, `/api/albums/${albumId}/tracks/1/2`, {
+    method: 'PUT',
+    token: zhouToken,
+    body: { disc_no: 1, track_no: 3, duration_sec: 260, title: '重逢之歌（终版）', composer: '测试作曲C', language: 'zh' }
+  });
+  assert.equal(updTrack.status, 200);
+  assert.equal(updTrack.data.album.total_duration_sec, 460);
+  assert.equal(updTrack.data.album.tracks[1].track_no, 3);
+  assert.equal(updTrack.data.album.tracks[1].title, '重逢之歌（终版）');
+
+  const delTrack = await apiJson(base, `/api/albums/${albumId}/tracks/1/3`, {
+    method: 'DELETE', token: zhouToken
+  });
+  assert.equal(delTrack.status, 200);
+  assert.equal(delTrack.data.album.tracks.length, 1);
 
   // Duplicate track position rejected by PK
   assert.equal((await apiJson(base, `/api/albums/${albumId}/tracks`, {
@@ -322,6 +402,12 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   const listId = newList.data.list.list_id;
   assert.equal(newList.data.list.items.length, 0);
 
+  const renamedList = await apiJson(base, `/api/lists/${listId}`, {
+    method: 'PUT', token: zhouToken, body: { name: '深夜爵士精选', description: '已修订清单说明' }
+  });
+  assert.equal(renamedList.status, 200);
+  assert.equal(renamedList.data.list.name, '深夜爵士精选');
+
   await apiJson(base, `/api/lists/${listId}/items`, { method: 'POST', token: zhouToken, body: { album_id: 6 } });
   await apiJson(base, `/api/lists/${listId}/items`, { method: 'POST', token: zhouToken, body: { album_id: 4 } });
   const swapped = await apiJson(base, `/api/lists/${listId}/swap`, {
@@ -329,6 +415,11 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   });
   assert.equal(swapped.status, 200);
   assert.deepEqual(swapped.data.list.items.map(i => i.album_id), [4, 6]);
+  const removedFromList = await apiJson(base, `/api/lists/${listId}/items/6`, {
+    method: 'DELETE', token: zhouToken
+  });
+  assert.equal(removedFromList.status, 200);
+  assert.deepEqual(removedFromList.data.list.items.map(i => i.album_id), [4]);
   assert.equal((await apiJson(base, `/api/lists/${listId}`, { method: 'DELETE', token: zhouToken })).status, 200);
 
   // 10. Multi-table external import transaction (atomic commit + deduplication + atomic rollback on error)
@@ -406,4 +497,73 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   assert.equal(aliceWall.status, 200);
   assert.ok(aliceWall.data.items.length > 10);
   assert.ok(aliceWall.data.items.every(item => item.rating >= 9));
+
+  // 12. E1 app_user UPDATE (username + password) & DELETE (ON DELETE CASCADE while preserving shared albums + collection_history)
+  const regTemp = await apiJson(base, '/api/auth/register', {
+    method: 'POST',
+    body: { username: 'temp_user_1', password: 'old_password' }
+  });
+  assert.equal(regTemp.status, 201);
+  const tempUserId = regTemp.data.user.user_id;
+  let tempToken = regTemp.data.token;
+
+  const updTemp = await apiJson(base, '/api/auth/me', {
+    method: 'PUT',
+    token: tempToken,
+    body: { username: 'temp_user_renamed', currentPassword: 'old_password', newPassword: 'new_password' }
+  });
+  assert.equal(updTemp.status, 200);
+  assert.equal(updTemp.data.user.username, 'temp_user_renamed');
+  tempToken = updTemp.data.token;
+
+  assert.equal((await apiJson(base, '/api/auth/login', {
+    method: 'POST',
+    body: { username: 'temp_user_renamed', password: 'old_password' }
+  })).status, 401);
+  assert.equal((await apiJson(base, '/api/auth/login', {
+    method: 'POST',
+    body: { username: 'temp_user_renamed', password: 'new_password' }
+  })).status, 200);
+
+  await apiJson(base, '/api/collections/1', {
+    method: 'PUT', token: tempToken, body: { status: 'listened', rating: 9.5, review: '注销前收藏' }
+  });
+  const tempList = await apiJson(base, '/api/lists', {
+    method: 'POST', token: tempToken, body: { name: '临时清单', description: '将随账号注销级联清理' }
+  });
+  assert.equal(tempList.status, 201);
+  await apiJson(base, `/api/lists/${tempList.data.list.list_id}/items`, {
+    method: 'POST', token: tempToken, body: { album_id: 1 }
+  });
+
+  // Wrong password rejected
+  assert.equal((await apiJson(base, '/api/auth/me', {
+    method: 'DELETE', token: tempToken, body: { password: 'wrong_password' }
+  })).status, 401);
+  // Right password cascades personal data while retaining shared album & history
+  assert.equal((await apiJson(base, '/api/auth/me', {
+    method: 'DELETE', token: tempToken, body: { password: 'new_password' }
+  })).status, 200);
+
+  const remainCol = await db.queryOne('SELECT COUNT(*)::int AS c FROM collection_record WHERE user_id = $1', [tempUserId]);
+  const remainLists = await db.queryOne('SELECT COUNT(*)::int AS c FROM album_list WHERE user_id = $1', [tempUserId]);
+  const remainHist = await db.queryOne('SELECT COUNT(*)::int AS c FROM collection_history WHERE user_id = $1', [tempUserId]);
+  const sharedAlbum1 = await db.queryOne('SELECT album_id FROM album WHERE album_id = 1');
+  assert.equal(remainCol.c, 0);
+  assert.equal(remainLists.c, 0);
+  assert.ok(remainHist.c >= 2, 'INSERT + CASCADE DELETE audit snapshots should remain in collection_history');
+  assert.ok(sharedAlbum1, 'shared album #1 must remain intact after user deletion');
+
+  // 13. Physical design verification: EXPLAIN (ANALYZE, BUFFERS) produces real query execution plan
+  await db.execute('ANALYZE');
+  const explainRows = await db.query(
+    `EXPLAIN (ANALYZE, BUFFERS)
+     SELECT album_id, status, rating
+     FROM collection_record
+     WHERE user_id = $1 AND status = 'listened' AND rating >= 9.0
+     ORDER BY rating DESC`,
+    [regAlice.data.user.user_id]
+  );
+  const planText = explainRows.map(r => r['QUERY PLAN']).join('\n');
+  assert.match(planText, /Execution Time:/);
 });

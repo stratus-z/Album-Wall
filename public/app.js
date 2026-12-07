@@ -120,6 +120,10 @@ function updateAuthUI() {
   if (user) {
     $('#authCurrentName').textContent = user.username;
     $('#authCurrentId').textContent = String(user.user_id);
+    if ($('#profileNewUsername')) $('#profileNewUsername').value = user.username;
+    if ($('#profileCurrentPassword')) $('#profileCurrentPassword').value = '';
+    if ($('#profileNewPassword')) $('#profileNewPassword').value = '';
+    if ($('#profileError')) $('#profileError').hidden = true;
   }
 }
 
@@ -750,6 +754,7 @@ async function renderCatalogView() {
           esc(ar.country || '—'),
           ar.album_count,
           `<div class="row-actions">
+            <button class="secondary small-btn" data-cat-rel="${ar.artist_id}">关联专辑</button>
             <button class="secondary small-btn" data-cat-edit="${ar.artist_id}">编辑</button>
             <button class="secondary small-btn danger-outline" data-cat-del="${ar.artist_id}">删除</button>
           </div>`
@@ -768,6 +773,7 @@ async function renderCatalogView() {
           lb.website ? `<a href="${esc(lb.website)}" target="_blank" rel="noreferrer">${esc(lb.website)}</a>` : '—',
           lb.album_count,
           `<div class="row-actions">
+            <button class="secondary small-btn" data-cat-rel="${lb.label_id}">关联专辑</button>
             <button class="secondary small-btn" data-cat-edit="${lb.label_id}">编辑</button>
             <button class="secondary small-btn danger-outline" data-cat-del="${lb.label_id}">删除</button>
           </div>`
@@ -787,6 +793,7 @@ async function renderCatalogView() {
           esc(s.language || '—'),
           s.appearance_count,
           `<div class="row-actions">
+            <button class="secondary small-btn" data-cat-rel="${s.song_id}">收录专辑</button>
             <button class="secondary small-btn" data-cat-edit="${s.song_id}">编辑</button>
             <button class="secondary small-btn danger-outline" data-cat-del="${s.song_id}">删除</button>
           </div>`
@@ -809,6 +816,9 @@ function renderTable(headers, rows) {
 
 function bindCatalogCrudButtons(kind) {
   const idKey = { artist: 'artist_id', label: 'label_id', song: 'song_id' }[kind];
+  $('#catalogTableWrap').querySelectorAll('[data-cat-rel]').forEach(btn =>
+    btn.addEventListener('click', () => openRelationModal(kind, Number(btn.dataset.catRel)))
+  );
   $('#catalogTableWrap').querySelectorAll('[data-cat-edit]').forEach(btn =>
     btn.addEventListener('click', () => {
       const item = state.catalogItems.find(x => x[idKey] === Number(btn.dataset.catEdit));
@@ -818,6 +828,83 @@ function bindCatalogCrudButtons(kind) {
   $('#catalogTableWrap').querySelectorAll('[data-cat-del]').forEach(btn =>
     btn.addEventListener('click', () => deleteCatalogEntity(kind, Number(btn.dataset.catDel)))
   );
+}
+
+async function openRelationModal(kind, id) {
+  try {
+    if (kind === 'artist') {
+      const { artist } = await artistApi.get(id);
+      $('#relationDialogEyebrow').textContent = 'E2 ARTIST · INDEXED REVERSE LOOKUP (idx_album_artist_artist)';
+      $('#relationDialogTitle').textContent = `${artist.primary_name} · 参与专辑（${artist.albums.length}）`;
+      $('#relationDialogMeta').textContent = [
+        `艺人 #${artist.artist_id}`,
+        artist.local_name ? `本地名：${artist.local_name}` : '',
+        artist.country ? `国家/地区：${artist.country}` : '',
+        artist.external_source ? `来源：${artist.external_source}` : '本地录入'
+      ].filter(Boolean).join(' · ');
+      $('#relationDialogBody').innerHTML = renderTable(
+        ['专辑 ID', '专辑标题', '类型', '首发年份', '参与角色', '操作'],
+        artist.albums.map(a => [
+          `#${a.album_id}`,
+          `<strong>${esc(a.title)}</strong>`,
+          esc(a.album_type),
+          a.first_release_year ?? '—',
+          esc(a.role),
+          `<button type="button" class="secondary small-btn" data-rel-open-album="${a.album_id}">查看专辑</button>`
+        ])
+      );
+    } else if (kind === 'label') {
+      const { label } = await labelApi.get(id);
+      $('#relationDialogEyebrow').textContent = 'E4 RECORD_LABEL · INDEXED REVERSE LOOKUP (idx_album_label_label)';
+      $('#relationDialogTitle').textContent = `${label.name} · 发行/制作专辑（${label.albums.length}）`;
+      $('#relationDialogMeta').textContent = [
+        `唱片公司 #${label.label_id}`,
+        label.country ? `国家/地区：${label.country}` : '',
+        label.website ? `官网：${label.website}` : ''
+      ].filter(Boolean).join(' · ');
+      $('#relationDialogBody').innerHTML = renderTable(
+        ['专辑 ID', '专辑标题', '类型', '首发年份', '厂牌角色', '操作'],
+        label.albums.map(a => [
+          `#${a.album_id}`,
+          `<strong>${esc(a.title)}</strong>`,
+          esc(a.album_type),
+          a.first_release_year ?? '—',
+          esc(a.label_role),
+          `<button type="button" class="secondary small-btn" data-rel-open-album="${a.album_id}">查看专辑</button>`
+        ])
+      );
+    } else if (kind === 'song') {
+      const { song } = await songApi.get(id);
+      $('#relationDialogEyebrow').textContent = 'E5 SONG · INDEXED REVERSE LOOKUP (idx_album_song_song)';
+      $('#relationDialogTitle').textContent = `《${song.title}》 · 收录专辑位置（${song.appearances.length}）`;
+      $('#relationDialogMeta').textContent = [
+        `歌曲 #${song.song_id}`,
+        song.composer ? `作曲：${song.composer}` : '',
+        song.lyricist ? `作词：${song.lyricist}` : '',
+        song.language ? `语言：${song.language}` : ''
+      ].filter(Boolean).join(' · ');
+      $('#relationDialogBody').innerHTML = renderTable(
+        ['专辑 ID', '收录专辑', '首发年份', '碟-曲', '时长', '操作'],
+        song.appearances.map(ap => [
+          `#${ap.album_id}`,
+          `<strong>${esc(ap.album_title)}</strong>`,
+          ap.first_release_year ?? '—',
+          `${ap.disc_no}-${String(ap.track_no).padStart(2, '0')}`,
+          formatDuration(ap.duration_sec),
+          `<button type="button" class="secondary small-btn" data-rel-open-album="${ap.album_id}">查看专辑</button>`
+        ])
+      );
+    }
+    $('#relationDialogBody').querySelectorAll('[data-rel-open-album]').forEach(btn =>
+      btn.addEventListener('click', () => {
+        $('#relationDialog').close();
+        openAlbumModal(Number(btn.dataset.relOpenAlbum));
+      })
+    );
+    if (!$('#relationDialog').open) $('#relationDialog').showModal();
+  } catch (error) {
+    toast('加载关联详情失败：' + error.message);
+  }
 }
 
 async function deleteCatalogEntity(kind, id) {
@@ -1178,14 +1265,23 @@ async function openAlbumModal(albumId, initialTab = 'collection') {
     $('#manageTracksList').innerHTML = album.tracks.length
       ? renderTable(
           ['碟-曲', '歌曲', '时长', '操作'],
-          album.tracks.map(t => [
+          album.tracks.map((t, idx) => [
             `${t.disc_no}-${t.track_no}`,
             `${esc(t.title)} <span class="muted-text">(#${t.song_id})</span>`,
             formatDuration(t.duration_sec),
-            `<button type="button" class="secondary small-btn danger-outline" data-del-track-disc="${t.disc_no}" data-del-track-no="${t.track_no}">移除</button>`
+            `<div class="row-actions">
+              <button type="button" class="secondary small-btn" data-edit-track-idx="${idx}">编辑</button>
+              <button type="button" class="secondary small-btn danger-outline" data-del-track-disc="${t.disc_no}" data-del-track-no="${t.track_no}">移除</button>
+            </div>`
           ])
         )
       : '<p class="muted-text">暂无曲目</p>';
+    $('#manageTracksList').querySelectorAll('[data-edit-track-idx]').forEach(btn =>
+      btn.addEventListener('click', () => {
+        const track = album.tracks[Number(btn.dataset.editTrackIdx)];
+        if (track) openEntityModal('track', { albumId: album.album_id, track });
+      })
+    );
     $('#manageTracksList').querySelectorAll('[data-del-track-disc]').forEach(btn =>
       btn.addEventListener('click', async () => {
         try {
@@ -1229,6 +1325,7 @@ function openEntityModal(kind, existing = null) {
     artist: existing ? '编辑艺人资料（E2 artist）' : '新增艺人（E2 artist）',
     label: existing ? '编辑唱片公司（E4 record_label）' : '新增唱片公司（E4 record_label）',
     song: existing ? '编辑歌曲作品（E5 song）' : '新增歌曲作品（E5 song）',
+    track: '编辑曲目位置与歌曲信息（album_song + song）',
     list: existing ? '编辑专题清单（E6 album_list）' : '新建专题清单（E6 album_list）'
   };
   $('#entityDialogTitle').textContent = titles[kind];
@@ -1275,6 +1372,18 @@ function openEntityModal(kind, existing = null) {
       <label>作曲署名<input name="composer" maxlength="500" value="${esc(existing?.composer || '')}"></label>
       <label>作词署名<input name="lyricist" maxlength="500" value="${esc(existing?.lyricist || '')}"></label>
       <label>语言（如 zh / en / ja / instrumental）<input name="language" maxlength="32" value="${esc(existing?.language || '')}"></label>`;
+  } else if (kind === 'track') {
+    const tr = existing.track;
+    html = `
+      <div class="form-two">
+        <label>碟号（disc_no）*<input name="disc_no" type="number" min="1" required value="${esc(tr.disc_no)}"></label>
+        <label>曲序（track_no）*<input name="track_no" type="number" min="1" required value="${esc(tr.track_no)}"></label>
+      </div>
+      <label>该专辑版本时长（秒，可选）<input name="duration_sec" type="number" min="0" value="${esc(tr.duration_sec ?? '')}"></label>
+      <label>歌曲作品标题（同步更新 E5 song）*<input name="title" required maxlength="300" value="${esc(tr.title || '')}"></label>
+      <label>作曲署名<input name="composer" maxlength="500" value="${esc(tr.composer || '')}"></label>
+      <label>作词署名<input name="lyricist" maxlength="500" value="${esc(tr.lyricist || '')}"></label>
+      <label>语言<input name="language" maxlength="32" value="${esc(tr.language || '')}"></label>`;
   } else if (kind === 'list') {
     html = `
       <label>专题清单名称 *<input name="name" required maxlength="100" value="${esc(existing?.name || '')}" placeholder="如：深夜通勤、年度精选"></label>
@@ -1849,6 +1958,20 @@ function bindEvents() {
         else await songApi.create(data);
         $('#entityDialog').close();
         toast(modal.existing ? '歌曲作品资料已更新' : '已新增歌曲作品');
+      } else if (modal.kind === 'track') {
+        const { albumId, track } = modal.existing;
+        await albumApi.updateTrack(albumId, track.disc_no, track.track_no, {
+          disc_no: Number(data.disc_no),
+          track_no: Number(data.track_no),
+          duration_sec: data.duration_sec === '' ? null : Number(data.duration_sec),
+          title: data.title,
+          composer: data.composer || null,
+          lyricist: data.lyricist || null,
+          language: data.language || null
+        });
+        $('#entityDialog').close();
+        toast('曲目位置与歌曲信息已更新（UPDATE album_song + song）');
+        await openAlbumModal(albumId, 'manage');
       } else if (modal.kind === 'list') {
         if (modal.existing) await listApi.update(modal.existing.list_id, data);
         else {
@@ -1894,6 +2017,57 @@ function bindEvents() {
     } catch (error) {
       $('#authError').textContent = error.message;
       $('#authError').hidden = false;
+    }
+  });
+  $('#profileUpdateForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!state.user) return;
+    const username = $('#profileNewUsername').value.trim();
+    const currentPassword = $('#profileCurrentPassword').value;
+    const newPassword = $('#profileNewPassword').value;
+    $('#profileError').hidden = true;
+    if ((!username || username === state.user.username) && !newPassword) {
+      $('#profileError').textContent = '请填写新的用户名或新密码后再保存';
+      $('#profileError').hidden = false;
+      return;
+    }
+    try {
+      const res = await authApi.updateMe({
+        username: username || undefined,
+        currentPassword: currentPassword || undefined,
+        newPassword: newPassword || undefined
+      });
+      state.user = res.user;
+      updateAuthUI();
+      toast('账号信息已更新（UPDATE app_user）');
+      await renderCurrentView();
+    } catch (error) {
+      $('#profileError').textContent = error.message;
+      $('#profileError').hidden = false;
+    }
+  });
+  $('#deleteAccountBtn').addEventListener('click', async () => {
+    if (!state.user) return;
+    const password = prompt(
+      `确认永久注销账号「${state.user.username}」？\n` +
+      'PostgreSQL 外键 ON DELETE CASCADE 将级联清理你的个人收藏与专题清单，共享专辑与 collection_history 审计日志保留。\n' +
+      '请输入当前密码以确认注销：'
+    );
+    if (password === null) return;
+    $('#profileError').hidden = true;
+    try {
+      await authApi.deleteMe(password);
+      state.user = null;
+      state.collections = [];
+      state.lists = [];
+      state.activeListId = null;
+      updateAuthUI();
+      $('#authDialog').close();
+      toast('账号已注销，个人收藏与专题清单已级联清理');
+      await renderCurrentView();
+    } catch (error) {
+      $('#profileError').textContent = error.message;
+      $('#profileError').hidden = false;
     }
   });
   $('#logoutBtn').addEventListener('click', async () => {

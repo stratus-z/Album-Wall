@@ -9,7 +9,7 @@
 ## 一、数据库设计概览（符合大作业全部硬性要求）
 
 - **6 个独立业务实体（符合 6–8 个实体硬性要求）**：
-  1. `app_user`（用户）：多用户注册、`scrypt` 加盐密码哈希登录、HttpOnly 会话鉴权与数据隔离
+  1. `app_user`（用户）：多用户注册、`scrypt` 加盐密码哈希登录、HttpOnly 会话鉴权、用户名/密码修改与级联注销（`ON DELETE CASCADE`）与严格数据隔离
   2. `artist`（艺人）：主名称、本地化名称、排序名称、国家及来源去重标识
   3. `album`（逻辑专辑）：不区分地区版/重制版，支持 `album / ep / single / compilation / other`
   4. `record_label`（唱片公司）：厂牌名称、国家、网站及来源标识
@@ -39,8 +39,8 @@
 - `sql/01_schema.sql`：创建 `album_wall` schema、12 张表、外键/唯一/DEFERRABLE/CHECK 约束、12 个 B-Tree 索引、可选 `pg_trgm` GIN 索引与 3 个视图
 - `sql/02_routines.sql`：3 个触发器函数（8 个触发器）、3 个存储过程、2 个存储函数
 - `sql/03_seed.sql`：3 名演示用户（`demo_zhou` / `demo_sun` / `demo_zeng`，密码均为 `albumwall`）与覆盖全部约束特性的演示数据，自动同步 identity 序列
-- `sql/04_queries.sql`：组合查询、CTE 去重艺人排行、曲目查询、清单查询与事务演示
-- `sql/05_check.sql`：覆盖 T00–T10 的自动化约束、触发器、`DEFERRABLE` 换序、`JSONB` 审计与子事务回滚断言脚本
+- `sql/04_queries.sql`：组合查询、CTE 去重艺人排行、曲目查询、清单查询、事务演示与 `EXPLAIN (ANALYZE, BUFFERS)` 索引执行计划验证
+- `sql/05_check.sql`：覆盖 T00–T11 的自动化约束（含国家代码 `CHECK`）、触发器、`DEFERRABLE` 换序、`JSONB` 审计、用户删除级联与子事务回滚断言脚本
 
 ---
 
@@ -83,6 +83,8 @@ npm.cmd run db:check   # 执行 sql/05_check.sql（看到 ALL CHECKS PASSED 即�
 
 可选命令：
 - `npm.cmd run db:queries`：执行 `sql/04_queries.sql` 打印典型 SQL 查询结果表
+- `npm.cmd run db:explain`：执行 4 组 `EXPLAIN (ANALYZE, BUFFERS)` 验证物理索引与执行计划
+- `npm.cmd run db:dump`：调用 `pg_dump` 一键导出可提交的完整数据库备份文件 `sql/album_wall_dump.sql`
 - `npm.cmd run db:import-backup`：将 `backups/album-wall.json` 的 170 张真实唱片原子导入 `demo_zhou` 账号（也可登录后在页面右上角“数据库与备份”弹窗一键导入）
 
 ### 4. 启动应用并打开浏览器

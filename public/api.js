@@ -47,6 +47,8 @@ export const authApi = {
   me: () => request('/api/auth/me'),
   login: (username, password) => request('/api/auth/login', { method: 'POST', body: { username, password } }),
   register: (username, password) => request('/api/auth/register', { method: 'POST', body: { username, password } }),
+  updateMe: payload => request('/api/auth/me', { method: 'PUT', body: payload }),
+  deleteMe: password => request('/api/auth/me', { method: 'DELETE', body: { password } }),
   logout: () => request('/api/auth/logout', { method: 'POST' })
 };
 
@@ -121,10 +123,4 @@ export const listApi = {
   removeItem: (listId, albumId) => request(`/api/lists/${listId}/items/${albumId}`, { method: 'DELETE' }),
   swap: (listId, albumIdA, albumIdB) =>
     request(`/api/lists/${listId}/swap`, { method: 'POST', body: { album_id_a: albumIdA, album_id_b: albumIdB } })
-};
-
-// Backwards-compatible export kept for existing unit tests
-export const cloudApi = {
-  config: () => request('/api/config'),
-  sync: () => request('/api/sync', { method: 'POST' })
 };

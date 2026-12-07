@@ -120,6 +120,11 @@ BEGIN
     RAISE EXCEPTION 'FAIL T07b: 空白外部来源未被 CHECK 拒绝';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
+  BEGIN
+    INSERT INTO artist(primary_name, country) VALUES ('非法国家代码艺人', '1a');
+    RAISE EXCEPTION 'FAIL T07c: 非两位大写国家代码未被 CHECK 拒绝';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
 
   -- T08: 触发器自动补齐 listened_at、存储过程状态往返、JSONB 审计与子事务回滚
   SELECT COUNT(*) INTO v_before FROM collection_history WHERE user_id = 1 AND album_id = 5;
@@ -180,9 +185,33 @@ BEGIN
      OR EXISTS (SELECT 1 FROM song WHERE external_source = 'check' AND external_id = 'rollback-song') THEN
     RAISE EXCEPTION 'FAIL T10b: 多表事务回滚后仍残留记录';
   END IF;
+
+  -- T11: 删除用户级联清理其收藏与清单，但不删除共享专辑且保留审计历史
+  DECLARE
+    v_tmp_user bigint;
+    v_tmp_list bigint;
+  BEGIN
+    INSERT INTO app_user(username, password_hash) VALUES ('tmp_cascade_user', 'hash_placeholder')
+    RETURNING user_id INTO v_tmp_user;
+    CALL set_collection(v_tmp_user, 1::bigint, 'listened', 9.0, '级联删除检查');
+    INSERT INTO album_list(user_id, name) VALUES (v_tmp_user, '临时清单') RETURNING list_id INTO v_tmp_list;
+    CALL add_album_to_list(v_tmp_user, v_tmp_list, 1::bigint);
+    DELETE FROM app_user WHERE user_id = v_tmp_user;
+    IF EXISTS (SELECT 1 FROM collection_record WHERE user_id = v_tmp_user)
+       OR EXISTS (SELECT 1 FROM album_list WHERE list_id = v_tmp_list)
+       OR EXISTS (SELECT 1 FROM album_list_item WHERE list_id = v_tmp_list) THEN
+      RAISE EXCEPTION 'FAIL T11a: 删除用户未级联清理收藏与专题清单';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM album WHERE album_id = 1) THEN
+      RAISE EXCEPTION 'FAIL T11b: 删除用户误删了共享专辑';
+    END IF;
+    IF (SELECT COUNT(*) FROM collection_history WHERE user_id = v_tmp_user) < 2 THEN
+      RAISE EXCEPTION 'FAIL T11c: 删除用户后审计历史（INSERT+DELETE）未保留';
+    END IF;
+  END;
 END;
 $$;
 
-SELECT 'ALL CHECKS PASSED (T00 - T10): PostgreSQL 6 entities, 11 business tables, DEFERRABLE swap, JSONB audit, triggers, procedures & rollback verified!' AS check_result;
+SELECT 'ALL CHECKS PASSED (T00 - T11): PostgreSQL 6 entities, 11 business tables, DEFERRABLE swap, JSONB audit, CASCADE/RESTRICT, triggers, procedures & rollback verified!' AS check_result;
 
 ROLLBACK;

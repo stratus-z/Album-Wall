@@ -31,7 +31,9 @@ psql -U postgres -d album_wall -v ON_ERROR_STOP=1 -f sql/05_check.sql
 ```powershell
 npm.cmd run db:init           # 自动建库并执行 01_schema.sql + 02_routines.sql
 npm.cmd run db:seed           # 执行 03_seed.sql（演示用户密码均为 albumwall）
-npm.cmd run db:check          # 执行 05_check.sql（验证全部约束、触发器、过程与回滚）
+npm.cmd run db:check          # 执行 05_check.sql（验证 T00–T11 全部约束、触发器、过程、级联与回滚）
 npm.cmd run db:queries        # 运行 04_queries.sql 并打印结果表
+npm.cmd run db:explain        # 运行 4 组 EXPLAIN (ANALYZE, BUFFERS) 输出物理索引执行计划
+npm.cmd run db:dump           # 调用 pg_dump 导出完整数据库文件 sql/album_wall_dump.sql
 npm.cmd run db:import-backup  # 将 backups/album-wall.json 中的 170 条真实唱片原子导入 demo_zhou
 ```

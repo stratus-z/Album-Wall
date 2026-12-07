@@ -86,6 +86,17 @@ WHERE user_id = 1
 ORDER BY changed_at DESC, history_id DESC
 LIMIT 20;
 
+-- Q8: 物理设计存取方法与索引执行计划验证（EXPLAIN ANALYZE）
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT c.album_id, c.status, c.rating
+FROM collection_record c
+WHERE c.user_id = 1 AND c.status = 'listened' AND c.rating >= 8.0;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT a.album_id, a.title, a.first_release_year
+FROM album a
+WHERE a.title ILIKE '%清晨%';
+
 -- U1 - U4: 事务演示（收藏维护、DEFERRABLE 清单交换、多表导入后统一回滚）
 CALL set_collection(1::bigint, 5::bigint, 'listened', 8.5, '事务演示新增收藏');
 CALL set_collection(1::bigint, 5::bigint, 'wish', NULL, '事务演示切换回想听');
