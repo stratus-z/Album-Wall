@@ -89,8 +89,12 @@ export const albumApi = {
     request(`/api/albums/${albumId}/tracks/${discNo}/${trackNo}`, { method: 'DELETE' })
 };
 
+function listQuery(input) {
+  return typeof input === 'string' ? toQuery({ q: input }) : toQuery(input || {});
+}
+
 export const artistApi = {
-  list: (q = '') => request(`/api/artists${toQuery({ q })}`),
+  list: (params = '') => request(`/api/artists${listQuery(params)}`),
   get: id => request(`/api/artists/${id}`),
   create: payload => request('/api/artists', { method: 'POST', body: payload }),
   update: (id, payload) => request(`/api/artists/${id}`, { method: 'PUT', body: payload }),
@@ -98,7 +102,7 @@ export const artistApi = {
 };
 
 export const labelApi = {
-  list: (q = '') => request(`/api/labels${toQuery({ q })}`),
+  list: (params = '') => request(`/api/labels${listQuery(params)}`),
   get: id => request(`/api/labels/${id}`),
   create: payload => request('/api/labels', { method: 'POST', body: payload }),
   update: (id, payload) => request(`/api/labels/${id}`, { method: 'PUT', body: payload }),
@@ -106,7 +110,7 @@ export const labelApi = {
 };
 
 export const songApi = {
-  list: (q = '') => request(`/api/songs${toQuery({ q })}`),
+  list: (params = '') => request(`/api/songs${listQuery(params)}`),
   get: id => request(`/api/songs/${id}`),
   create: payload => request('/api/songs', { method: 'POST', body: payload }),
   update: (id, payload) => request(`/api/songs/${id}`, { method: 'PUT', body: payload }),

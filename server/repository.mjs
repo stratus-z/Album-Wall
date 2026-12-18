@@ -80,9 +80,50 @@ function cleanRating(value) {
 // E2: 艺人 Artist CRUD（PostgreSQL 原生 SQL）
 // ============================================================================
 
-export async function listArtists(db, { q = '', limit = 200 } = {}) {
+function buildCatalogOrderBy(sortMap, sortBy, sortDir, fallbackSql) {
+  const key = String(sortBy || '').trim().toLowerCase();
+  const builder = sortMap[key];
+  if (!builder) return fallbackSql;
+  const dir = String(sortDir || '').trim().toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+  return builder(dir);
+}
+
+const ARTIST_SORT_MAP = {
+  id: dir => `ar.artist_id ${dir}`,
+  name: dir => `LOWER(ar.primary_name) ${dir}, ar.artist_id ASC`,
+  country: dir => `ar.country ${dir} NULLS LAST, ar.artist_id ASC`,
+  albums: dir => `album_count ${dir}, LOWER(ar.primary_name) ASC, ar.artist_id ASC`
+};
+
+const LABEL_SORT_MAP = {
+  id: dir => `rl.label_id ${dir}`,
+  name: dir => `LOWER(rl.name) ${dir}, rl.label_id ASC`,
+  country: dir => `rl.country ${dir} NULLS LAST, rl.label_id ASC`,
+  albums: dir => `album_count ${dir}, LOWER(rl.name) ASC, rl.label_id ASC`
+};
+
+const SONG_SORT_MAP = {
+  id: dir => `s.song_id ${dir}`,
+  title: dir => `LOWER(s.title) ${dir}, s.song_id ASC`,
+  language: dir => `LOWER(s.language) ${dir} NULLS LAST, s.song_id ASC`,
+  appearances: dir => `appearance_count ${dir}, s.song_id ASC`
+};
+
+const ALBUM_SORT_MAP = {
+  id: dir => `v.album_id ${dir}`,
+  title: dir => `LOWER(v.title) ${dir}, v.album_id ASC`,
+  type: dir => `v.album_type ${dir}, v.album_id ASC`,
+  year: dir => `v.first_release_year ${dir} NULLS LAST, v.album_id ASC`,
+  artist: dir => `LOWER(v.artist_names) ${dir} NULLS LAST, v.album_id ASC`,
+  label: dir => `LOWER(v.label_names) ${dir} NULLS LAST, v.album_id ASC`,
+  tracks: dir => `v.track_count ${dir}, v.album_id ASC`,
+  source: dir => `COALESCE(v.external_source, 'local') ${dir}, v.album_id ASC`
+};
+
+export async function listArtists(db, { q = '', limit = 200, sortBy = '', sortDir = '' } = {}) {
   const term = String(q || '').trim();
   const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
+  const orderSql = buildCatalogOrderBy(ARTIST_SORT_MAP, sortBy, sortDir, 'album_count DESC, ar.primary_name ASC');
   if (term) {
     return db.query(
       `SELECT
@@ -91,7 +132,7 @@ export async function listArtists(db, { q = '', limit = 200 } = {}) {
          (SELECT COUNT(DISTINCT aa.album_id) FROM album_artist aa WHERE aa.artist_id = ar.artist_id) AS album_count
        FROM artist ar
        WHERE ar.primary_name ILIKE $1 OR COALESCE(ar.local_name, '') ILIKE $1 OR COALESCE(ar.sort_name, '') ILIKE $1
-       ORDER BY album_count DESC, ar.primary_name ASC
+       ORDER BY ${orderSql}
        LIMIT $2`,
       [`%${term}%`, safeLimit]
     );
@@ -102,7 +143,7 @@ export async function listArtists(db, { q = '', limit = 200 } = {}) {
        ar.external_source, ar.external_id, ar.created_at, ar.updated_at,
        (SELECT COUNT(DISTINCT aa.album_id) FROM album_artist aa WHERE aa.artist_id = ar.artist_id) AS album_count
      FROM artist ar
-     ORDER BY album_count DESC, ar.primary_name ASC
+     ORDER BY ${orderSql}
      LIMIT $1`,
     [safeLimit]
   );
@@ -171,9 +212,10 @@ export async function deleteArtist(db, artistId) {
 // E4: 唱片公司 RecordLabel CRUD（PostgreSQL 原生 SQL）
 // ============================================================================
 
-export async function listLabels(db, { q = '', limit = 200 } = {}) {
+export async function listLabels(db, { q = '', limit = 200, sortBy = '', sortDir = '' } = {}) {
   const term = String(q || '').trim();
   const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
+  const orderSql = buildCatalogOrderBy(LABEL_SORT_MAP, sortBy, sortDir, 'album_count DESC, rl.name ASC');
   if (term) {
     return db.query(
       `SELECT
@@ -182,7 +224,7 @@ export async function listLabels(db, { q = '', limit = 200 } = {}) {
          (SELECT COUNT(DISTINCT al.album_id) FROM album_label al WHERE al.label_id = rl.label_id) AS album_count
        FROM record_label rl
        WHERE rl.name ILIKE $1 OR COALESCE(rl.country, '') ILIKE $1
-       ORDER BY album_count DESC, rl.name ASC
+       ORDER BY ${orderSql}
        LIMIT $2`,
       [`%${term}%`, safeLimit]
     );
@@ -193,7 +235,7 @@ export async function listLabels(db, { q = '', limit = 200 } = {}) {
        rl.external_source, rl.external_id, rl.created_at, rl.updated_at,
        (SELECT COUNT(DISTINCT al.album_id) FROM album_label al WHERE al.label_id = rl.label_id) AS album_count
      FROM record_label rl
-     ORDER BY album_count DESC, rl.name ASC
+     ORDER BY ${orderSql}
      LIMIT $1`,
     [safeLimit]
   );
@@ -256,9 +298,10 @@ export async function deleteLabel(db, labelId) {
 // E5: 歌曲作品 Song CRUD（PostgreSQL 原生 SQL）
 // ============================================================================
 
-export async function listSongs(db, { q = '', limit = 200 } = {}) {
+export async function listSongs(db, { q = '', limit = 200, sortBy = '', sortDir = '' } = {}) {
   const term = String(q || '').trim();
   const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
+  const orderSql = buildCatalogOrderBy(SONG_SORT_MAP, sortBy, sortDir, 'appearance_count DESC, s.song_id DESC');
   if (term) {
     return db.query(
       `SELECT
@@ -267,7 +310,7 @@ export async function listSongs(db, { q = '', limit = 200 } = {}) {
          (SELECT COUNT(*) FROM album_song x WHERE x.song_id = s.song_id) AS appearance_count
        FROM song s
        WHERE s.title ILIKE $1 OR COALESCE(s.composer, '') ILIKE $1 OR COALESCE(s.lyricist, '') ILIKE $1
-       ORDER BY appearance_count DESC, s.song_id DESC
+       ORDER BY ${orderSql}
        LIMIT $2`,
       [`%${term}%`, safeLimit]
     );
@@ -278,7 +321,7 @@ export async function listSongs(db, { q = '', limit = 200 } = {}) {
        s.external_source, s.external_id, s.created_at, s.updated_at,
        (SELECT COUNT(*) FROM album_song x WHERE x.song_id = s.song_id) AS appearance_count
      FROM song s
-     ORDER BY appearance_count DESC, s.song_id DESC
+     ORDER BY ${orderSql}
      LIMIT $1`,
     [safeLimit]
   );
@@ -388,6 +431,7 @@ export async function listAlbums(db, userId, filters = {}) {
   }
 
   const whereSql = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
+  const orderSql = buildCatalogOrderBy(ALBUM_SORT_MAP, filters.sortBy, filters.sortDir, 'v.album_id DESC');
   const pLimit = push(Math.min(Math.max(Number(filters.limit) || 200, 1), 500));
   const pOffset = push(Math.max(Number(filters.offset) || 0, 0));
 
@@ -400,7 +444,7 @@ export async function listAlbums(db, userId, filters = {}) {
      FROM v_album_catalog v
      ${joinCollection}
      ${whereSql}
-     ORDER BY v.album_id DESC
+     ORDER BY ${orderSql}
      LIMIT ${pLimit} OFFSET ${pOffset}`,
     params
   );

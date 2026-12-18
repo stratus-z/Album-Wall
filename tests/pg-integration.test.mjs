@@ -567,7 +567,40 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   const planText = explainRows.map(r => r['QUERY PLAN']).join('\n');
   assert.match(planText, /Execution Time:/);
 
-  // 14. Re-run 05_check.sql AFTER heavy real-world mutations (must stay self-contained & leave zero residue)
+  // 14. Catalog SQL sorting across E2/E3/E4/E5 + SQL injection fallback check
+  const albumsIdAsc = await apiJson(base, '/api/albums?sortBy=id&sortDir=asc&limit=50');
+  assert.equal(albumsIdAsc.status, 200);
+  assert.ok(albumsIdAsc.data.items.length >= 6);
+  for (let i = 1; i < albumsIdAsc.data.items.length; i++) {
+    assert.ok(albumsIdAsc.data.items[i].album_id >= albumsIdAsc.data.items[i - 1].album_id);
+  }
+  const albumsYearDesc = await apiJson(base, '/api/albums?sortBy=year&sortDir=desc&limit=50');
+  assert.equal(albumsYearDesc.status, 200);
+  const nonNullYears = albumsYearDesc.data.items.map(a => a.first_release_year).filter(y => y !== null);
+  for (let i = 1; i < nonNullYears.length; i++) {
+    assert.ok(nonNullYears[i] <= nonNullYears[i - 1]);
+  }
+  const albumsTracksDesc = await apiJson(base, '/api/albums?sortBy=tracks&sortDir=desc&limit=50');
+  assert.equal(albumsTracksDesc.status, 200);
+  assert.ok(albumsTracksDesc.data.items[0].track_count >= albumsTracksDesc.data.items.at(-1).track_count);
+  // Unknown / hostile sortBy safely falls back to default album_id DESC
+  const hostileSort = await apiJson(base, '/api/albums?sortBy=1;DROP%20TABLE%20album--&sortDir=asc&limit=10');
+  assert.equal(hostileSort.status, 200);
+  assert.ok(hostileSort.data.items[0].album_id >= hostileSort.data.items.at(-1).album_id);
+
+  const artistsIdAsc = await apiJson(base, '/api/artists?sortBy=id&sortDir=asc&limit=20');
+  assert.equal(artistsIdAsc.status, 200);
+  assert.ok(artistsIdAsc.data.items[0].artist_id <= artistsIdAsc.data.items.at(-1).artist_id);
+
+  const labelsIdAsc = await apiJson(base, '/api/labels?sortBy=id&sortDir=asc&limit=20');
+  assert.equal(labelsIdAsc.status, 200);
+  assert.ok(labelsIdAsc.data.items[0].label_id <= labelsIdAsc.data.items.at(-1).label_id);
+
+  const songsIdAsc = await apiJson(base, '/api/songs?sortBy=id&sortDir=asc&limit=20');
+  assert.equal(songsIdAsc.status, 200);
+  assert.ok(songsIdAsc.data.items[0].song_id <= songsIdAsc.data.items.at(-1).song_id);
+
+  // 15. Re-run 05_check.sql AFTER heavy real-world mutations (must stay self-contained & leave zero residue)
   const postMutationCheck = await runSqlScriptFile(resolve(sqlDir, '05_check.sql'), instance.config);
   const postCheckOutput = postMutationCheck
     .flatMap(r => Array.isArray(r.rows) ? r.rows : [])

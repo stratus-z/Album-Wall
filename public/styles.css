@@ -100,6 +100,7 @@ h1 { font-family: Georgia, 'Songti SC', 'SimSun', serif; font-size: clamp(32px, 
 .search-wrap > span { position: absolute; right: 14px; top: 4px; font-size: 24px; color: var(--muted); }
 .filter-row { min-height: 50px; gap: 8px; }
 .filter-row select { background: transparent; border: 0; padding: 7px 10px; color: #63716b; font-size: 11px; border-left: 1px solid var(--line); border-radius: 0; max-width: 220px; }
+.filter-row.no-status-tabs #artistFilter { border-left: 0; padding-left: 2px; }
 .section-head { border-top: 1px solid var(--line); padding-top: 20px; margin-bottom: 20px; }
 .section-head .eyebrow { font-size: 8px; }
 .cover-button { width: 100%; padding: 0; display: block; text-align: left; }
@@ -466,6 +467,11 @@ body { background: var(--paper); }
 .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .data-table th, .data-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
 .data-table th { background: #f3f5f2; color: var(--muted); font-weight: 600; font-size: 11px; white-space: nowrap; }
+.th-sort-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; margin: -2px -4px; border-radius: 4px; background: transparent; color: inherit; font: inherit; white-space: nowrap; }
+.th-sort-btn:hover { background: #e6ece7; color: var(--ink); }
+.th-sort-btn.is-active { color: var(--moss-dark); }
+.sort-arrow { font-size: 9px; opacity: .45; line-height: 1; }
+.th-sort-btn:hover .sort-arrow, .th-sort-btn.is-active .sort-arrow { opacity: 1; color: var(--moss); }
 .data-table tr:last-child td { border-bottom: 0; }
 .data-table tr:hover td { background: #f8faf8; }
 .row-actions { display: flex; gap: 6px; white-space: nowrap; }

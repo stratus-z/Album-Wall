@@ -35,17 +35,9 @@ function toast(message) {
   toast.timer = setTimeout(() => el.classList.remove('show'), 3600);
 }
 
-const state = {
-  user: null,
-  dbOnline: true,
-  dbError: '',
-  view: 'home',
-  discoverMode: 'external', // 'external' | 'local'
-  catalogTab: 'albums',     // 'albums' | 'artists' | 'labels' | 'songs'
-  catalogQuery: '',
-  // Collection view filters
-  filters: {
-    status: 'all',
+function createDefaultCollectionFilters(status = 'all') {
+  return {
+    status,
     artistId: '',
     labelId: '',
     listId: '',
@@ -54,9 +46,11 @@ const state = {
     yearTo: '',
     q: '',
     sort: 'recent'
-  },
-  // Wall display filters (kept independent yet syncable via "展示筛选结果")
-  displayFilters: {
+  };
+}
+
+function createDefaultDisplayFilters() {
+  return {
     status: 'all',
     artistId: '',
     labelId: '',
@@ -65,9 +59,11 @@ const state = {
     yearFrom: '',
     yearTo: '',
     q: ''
-  },
-  // Dual-thumb range filter panel
-  panelFilters: {
+  };
+}
+
+function createDefaultPanelFilters() {
+  return {
     status: 'all',
     artistId: '',
     labelId: '',
@@ -78,7 +74,37 @@ const state = {
     yearFrom: '',
     yearTo: '',
     q: ''
-  },
+  };
+}
+
+function createDefaultCatalogSort() {
+  return {
+    albums: { by: 'id', dir: 'desc' },
+    artists: { by: 'albums', dir: 'desc' },
+    labels: { by: 'albums', dir: 'desc' },
+    songs: { by: 'appearances', dir: 'desc' }
+  };
+}
+
+function createDefaultSearchState() {
+  return { phase: 'idle', items: [], total: 0, nextOffset: 0, query: '', field: 'all', kind: 'studio', error: '' };
+}
+
+const state = {
+  user: null,
+  dbOnline: true,
+  dbError: '',
+  view: 'home',
+  discoverMode: 'external', // 'external' | 'local'
+  catalogTab: 'albums',     // 'albums' | 'artists' | 'labels' | 'songs'
+  catalogQuery: '',
+  catalogSort: createDefaultCatalogSort(),
+  // Collection view filters
+  filters: createDefaultCollectionFilters(),
+  // Wall display filters (kept independent yet syncable via "展示筛选结果")
+  displayFilters: createDefaultDisplayFilters(),
+  // Dual-thumb range filter panel
+  panelFilters: createDefaultPanelFilters(),
   rankingMetric: 'albums',
   // Loaded server data
   stats: null,
@@ -92,7 +118,7 @@ const state = {
   allSongs: [],
   // External search state
   discoveryQuery: '',
-  search: { phase: 'idle', items: [], total: 0, nextOffset: 0, query: '', field: 'all', kind: 'studio', error: '' },
+  search: createDefaultSearchState(),
   requestId: 0,
   controller: null,
   // Interactive state
@@ -103,8 +129,80 @@ const state = {
 };
 
 let activeRangeControl = null;
+let searchDebounce = null;
 const welcomeWall = createWall($('#welcomeCanvas'), { welcome: true });
 const displayWall = createWall($('#displayCanvas'));
+
+function syncFilterControlsToState() {
+  const setVal = (sel, val) => { const el = $(sel); if (el) el.value = val; };
+  setVal('#searchInput', state.filters.q);
+  setVal('#searchField', 'all');
+  setVal('#searchKind', 'studio');
+  setVal('#artistFilter', state.filters.artistId);
+  setVal('#labelFilter', state.filters.labelId);
+  setVal('#listFilter', state.filters.listId);
+  setVal('#ratingFilter', state.filters.minRating);
+  setVal('#yearFromFilter', state.filters.yearFrom);
+  setVal('#yearToFilter', state.filters.yearTo);
+  setVal('#sortSelect', state.filters.sort);
+
+  setVal('#wallStatusFilter', state.displayFilters.status);
+  setVal('#wallArtistFilter', state.displayFilters.artistId);
+  setVal('#wallLabelFilter', state.displayFilters.labelId);
+  setVal('#wallListFilter', state.displayFilters.listId);
+  setVal('#wallRatingFilter', state.displayFilters.minRating);
+  setVal('#wallYearFrom', state.displayFilters.yearFrom);
+  setVal('#wallYearTo', state.displayFilters.yearTo);
+  setVal('#wallQueryFilter', state.displayFilters.q);
+
+  setVal('#panelStatusFilter', state.panelFilters.status);
+  setVal('#panelArtistFilter', state.panelFilters.artistId);
+  setVal('#panelLabelFilter', state.panelFilters.labelId);
+  setVal('#panelListFilter', state.panelFilters.listId);
+  setVal('#panelYearFrom', state.panelFilters.yearFrom);
+  setVal('#panelYearTo', state.panelFilters.yearTo);
+  setVal('#panelQueryFilter', state.panelFilters.q);
+  setVal('#filterMinRating', state.panelFilters.minRating);
+  setVal('#filterMaxRating', state.panelFilters.maxRating);
+  const unratedEl = $('#filterIncludeUnrated');
+  if (unratedEl) unratedEl.checked = state.panelFilters.includeUnrated;
+
+  setVal('#rankingMetric', state.rankingMetric);
+  setVal('#catalogSearchInput', state.catalogQuery);
+}
+
+function resetAllFilters({ preserveDisplayFilters = false, resetCatalogSort = false } = {}) {
+  clearTimeout(searchDebounce);
+  cancelSearch();
+  state.filters = createDefaultCollectionFilters();
+  if (!preserveDisplayFilters) {
+    state.displayFilters = createDefaultDisplayFilters();
+  }
+  state.panelFilters = createDefaultPanelFilters();
+  state.rankingMetric = 'albums';
+  state.catalogQuery = '';
+  if (resetCatalogSort) {
+    state.catalogSort = createDefaultCatalogSort();
+  }
+  state.discoverMode = 'external';
+  state.discoveryQuery = '';
+  state.search = createDefaultSearchState();
+  state.quickRatingAlbumId = null;
+  syncFilterControlsToState();
+}
+
+function resetStateForAccountSwitch() {
+  resetAllFilters({ preserveDisplayFilters: false, resetCatalogSort: true });
+  state.catalogTab = 'albums';
+  state.stats = null;
+  state.collections = [];
+  state.lists = [];
+  state.activeListId = null;
+  state.activeListDetail = null;
+  state.history = [];
+  state.editingDetail = null;
+  populateFilterDropdowns({ artists: [], labels: [], lists: [] });
+}
 
 // ============================================================================
 // Auth & DB Status Helpers
@@ -711,15 +809,26 @@ async function renderCatalogView() {
   $$('[data-catalog-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.catalogTab === state.catalogTab));
   const tab = state.catalogTab;
   const q = state.catalogQuery;
+  const sort = state.catalogSort[tab] || { by: 'id', dir: 'desc' };
   const createLabels = { albums: '＋ 新增专辑', artists: '＋ 新增艺人', labels: '＋ 新增唱片公司', songs: '＋ 新增歌曲作品' };
   $('#catalogCreateBtn').textContent = createLabels[tab];
 
   try {
     if (tab === 'albums') {
-      const res = await albumApi.list({ q, limit: 300 });
+      const res = await albumApi.list({ q, limit: 300, sortBy: sort.by, sortDir: sort.dir });
       state.catalogItems = res.items || [];
       $('#catalogTableWrap').innerHTML = renderTable(
-        ['ID', '专辑标题', '类型', '年份', '参与艺人', '唱片公司', '曲目数', '来源', '操作'],
+        [
+          { label: 'ID', sortKey: 'id', defaultDir: 'desc' },
+          { label: '专辑标题', sortKey: 'title', defaultDir: 'asc' },
+          { label: '类型', sortKey: 'type', defaultDir: 'asc' },
+          { label: '年份', sortKey: 'year', defaultDir: 'desc' },
+          { label: '参与艺人', sortKey: 'artist', defaultDir: 'asc' },
+          { label: '唱片公司', sortKey: 'label', defaultDir: 'asc' },
+          { label: '曲目数', sortKey: 'tracks', defaultDir: 'desc' },
+          { label: '来源', sortKey: 'source', defaultDir: 'asc' },
+          '操作'
+        ],
         state.catalogItems.map(a => [
           a.album_id,
           `<strong>${esc(a.title)}</strong>`,
@@ -733,8 +842,10 @@ async function renderCatalogView() {
             <button class="secondary small-btn" data-cat-open-album="${a.album_id}">详情 / 维护</button>
             <button class="secondary small-btn danger-outline" data-cat-del-album="${a.album_id}">删除</button>
           </div>`
-        ])
+        ]),
+        sort
       );
+      bindCatalogSortHeaders(tab);
       $('#catalogTableWrap').querySelectorAll('[data-cat-open-album]').forEach(b =>
         b.addEventListener('click', () => openAlbumModal(Number(b.dataset.catOpenAlbum), 'manage'))
       );
@@ -742,10 +853,18 @@ async function renderCatalogView() {
         b.addEventListener('click', () => deleteCatalogEntity('album', Number(b.dataset.catDelAlbum)))
       );
     } else if (tab === 'artists') {
-      const res = await artistApi.list(q);
+      const res = await artistApi.list({ q, sortBy: sort.by, sortDir: sort.dir });
       state.catalogItems = res.items || [];
       $('#catalogTableWrap').innerHTML = renderTable(
-        ['ID', '主名称', '本地化名称', '排序名称', '国家', '关联专辑数', '操作'],
+        [
+          { label: 'ID', sortKey: 'id', defaultDir: 'desc' },
+          { label: '主名称', sortKey: 'name', defaultDir: 'asc' },
+          '本地化名称',
+          '排序名称',
+          { label: '国家', sortKey: 'country', defaultDir: 'asc' },
+          { label: '关联专辑数', sortKey: 'albums', defaultDir: 'desc' },
+          '操作'
+        ],
         state.catalogItems.map(ar => [
           ar.artist_id,
           `<strong>${esc(ar.primary_name)}</strong>`,
@@ -758,14 +877,23 @@ async function renderCatalogView() {
             <button class="secondary small-btn" data-cat-edit="${ar.artist_id}">编辑</button>
             <button class="secondary small-btn danger-outline" data-cat-del="${ar.artist_id}">删除</button>
           </div>`
-        ])
+        ]),
+        sort
       );
+      bindCatalogSortHeaders(tab);
       bindCatalogCrudButtons('artist');
     } else if (tab === 'labels') {
-      const res = await labelApi.list(q);
+      const res = await labelApi.list({ q, sortBy: sort.by, sortDir: sort.dir });
       state.catalogItems = res.items || [];
       $('#catalogTableWrap').innerHTML = renderTable(
-        ['ID', '唱片公司名称', '国家', '官网', '关联专辑数', '操作'],
+        [
+          { label: 'ID', sortKey: 'id', defaultDir: 'desc' },
+          { label: '唱片公司名称', sortKey: 'name', defaultDir: 'asc' },
+          { label: '国家', sortKey: 'country', defaultDir: 'asc' },
+          '官网',
+          { label: '关联专辑数', sortKey: 'albums', defaultDir: 'desc' },
+          '操作'
+        ],
         state.catalogItems.map(lb => [
           lb.label_id,
           `<strong>${esc(lb.name)}</strong>`,
@@ -777,14 +905,24 @@ async function renderCatalogView() {
             <button class="secondary small-btn" data-cat-edit="${lb.label_id}">编辑</button>
             <button class="secondary small-btn danger-outline" data-cat-del="${lb.label_id}">删除</button>
           </div>`
-        ])
+        ]),
+        sort
       );
+      bindCatalogSortHeaders(tab);
       bindCatalogCrudButtons('label');
     } else if (tab === 'songs') {
-      const res = await songApi.list(q);
+      const res = await songApi.list({ q, sortBy: sort.by, sortDir: sort.dir });
       state.catalogItems = res.items || [];
       $('#catalogTableWrap').innerHTML = renderTable(
-        ['ID', '歌曲标题', '作曲署名', '作词署名', '语言', '收录次数', '操作'],
+        [
+          { label: 'ID', sortKey: 'id', defaultDir: 'desc' },
+          { label: '歌曲标题', sortKey: 'title', defaultDir: 'asc' },
+          '作曲署名',
+          '作词署名',
+          { label: '语言', sortKey: 'language', defaultDir: 'asc' },
+          { label: '收录次数', sortKey: 'appearances', defaultDir: 'desc' },
+          '操作'
+        ],
         state.catalogItems.map(s => [
           s.song_id,
           `<strong>${esc(s.title)}</strong>`,
@@ -797,8 +935,10 @@ async function renderCatalogView() {
             <button class="secondary small-btn" data-cat-edit="${s.song_id}">编辑</button>
             <button class="secondary small-btn danger-outline" data-cat-del="${s.song_id}">删除</button>
           </div>`
-        ])
+        ]),
+        sort
       );
+      bindCatalogSortHeaders(tab);
       bindCatalogCrudButtons('song');
     }
   } catch (error) {
@@ -806,12 +946,36 @@ async function renderCatalogView() {
   }
 }
 
-function renderTable(headers, rows) {
+function renderTable(headers, rows, sortState = null) {
   if (!rows.length) return '<div class="empty"><p>当前条件下暂无数据记录。</p></div>';
+  const headCells = headers.map(h => {
+    if (typeof h === 'string') return `<th>${esc(h)}</th>`;
+    const isActive = sortState && sortState.by === h.sortKey;
+    const ariaSort = isActive ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+    const arrow = isActive ? (sortState.dir === 'asc' ? '▲' : '▼') : '⇅';
+    const nextHint = isActive ? (sortState.dir === 'asc' ? '切换为降序' : '切换为升序') : '点击排序';
+    return `<th aria-sort="${ariaSort}"><button type="button" class="th-sort-btn${isActive ? ' is-active' : ''}" data-sort-key="${esc(h.sortKey)}" data-default-dir="${esc(h.defaultDir || 'asc')}" title="按${esc(h.label)}${nextHint}">${esc(h.label)}<span class="sort-arrow" aria-hidden="true">${arrow}</span></button></th>`;
+  }).join('');
   return `<table class="data-table">
-    <thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+    <thead><tr>${headCells}</tr></thead>
     <tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>
   </table>`;
+}
+
+function bindCatalogSortHeaders(tab) {
+  $('#catalogTableWrap').querySelectorAll('[data-sort-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.sortKey;
+      const defaultDir = btn.dataset.defaultDir === 'desc' ? 'desc' : 'asc';
+      const cur = state.catalogSort[tab];
+      if (cur && cur.by === key) {
+        state.catalogSort[tab] = { by: key, dir: cur.dir === 'asc' ? 'desc' : 'asc' };
+      } else {
+        state.catalogSort[tab] = { by: key, dir: defaultDir };
+      }
+      renderCatalogView();
+    });
+  });
 }
 
 function bindCatalogCrudButtons(kind) {
@@ -1411,10 +1575,10 @@ async function renderCurrentView() {
   else await renderLibrary();
 }
 
-async function setView(view) {
-  cancelSearch();
-  if (state.view === 'discover' && state.discoverMode === 'external') {
-    state.discoveryQuery = $('#searchInput').value;
+async function setView(view, { preserveDisplayFilters = false, discoverMode = null } = {}) {
+  resetAllFilters({ preserveDisplayFilters });
+  if (discoverMode) {
+    state.discoverMode = discoverMode;
   }
   state.view = view;
 
@@ -1427,8 +1591,8 @@ async function setView(view) {
     home: ['聆听空间', '连接公开音乐库与本地 PostgreSQL 关系库。'],
     wall: ['我的唱片墙', '所有收藏查询均通过 PostgreSQL 原生 SQL 执行，支持多条件组合筛选。'],
     discover: ['发现与导入', '从 MusicBrainz / Apple Music 检索并单事务导入本地关系库，或浏览共享本地曲库。'],
-    listened: ['听过的唱片', '已标记为 listened 的个人收藏，可设置 0–10 分评价。'],
-    wish: ['想听清单', '已标记为 wish 的个人收藏（遵循数据库约束：想听状态不可评分）。'],
+    listened: ['听过', '已标记为 listened 的个人收藏，可设置 0–10 分评价。'],
+    wish: ['想听', '已标记为 wish 的个人收藏（遵循数据库约束：想听状态不可评分）。'],
     lists: ['专题清单', 'E6 独立实体：支持空清单、包含本地未收藏专辑，以及通过 DEFERRABLE 延迟唯一约束原子重排顺序。'],
     catalog: ['资料库管理', '完整原生 SQL 增删改查：管理共享逻辑专辑、艺人、唱片公司与歌曲作品。'],
     rankings: ['排行与审计', 'CTE 去重统计艺人/厂牌/清单排行，并展示触发器自动写入的 JSONB 收藏变更审计快照。'],
@@ -1455,12 +1619,18 @@ async function setView(view) {
   $('#discoverModeBar').hidden = view !== 'discover';
 
   const discover = view === 'discover';
+  const showStatusFilters = view === 'wall';
   $('#filterRow').hidden = !isCollectionView;
+  $('#filterRow').classList.toggle('no-status-tabs', !showStatusFilters);
+  $$('#filterRow [data-status]').forEach(btn => { btn.hidden = !showStatusFilters; });
+  $('#ratingFilter').hidden = view === 'wish';
+  const ratingSortOpt = $('#sortSelect option[value="rating"]');
+  if (ratingSortOpt) ratingSortOpt.hidden = view === 'wish';
   $('#sortSelect').hidden = !isCollectionView;
   $('#showFilteredWallBtn').hidden = !isCollectionView;
   $('#sectionTitle').firstChild.textContent = discover
     ? (state.discoverMode === 'local' ? '共享本地曲库 ' : '外部检索结果 ')
-    : '我的收藏 ';
+    : (view === 'listened' ? '听过 ' : view === 'wish' ? '想听 ' : '我的收藏 ');
 
   if (discover) {
     $('#searchInput').value = state.discoverMode === 'external' ? state.discoveryQuery : '';
@@ -1546,7 +1716,7 @@ function bindEvents() {
   $('#welcomeAuthBtn').addEventListener('click', () => openAuthModal('login'));
   $('#authBtn').addEventListener('click', () => openAuthModal('login'));
   $('#gateLoginBtn').addEventListener('click', () => openAuthModal('login'));
-  $('#gateBrowseLocalBtn').addEventListener('click', () => { state.discoverMode = 'local'; setView('discover'); });
+  $('#gateBrowseLocalBtn').addEventListener('click', () => setView('discover', { discoverMode: 'local' }));
   $('#settingsBtn').addEventListener('click', openSettingsModal);
 
   // Close dialogs
@@ -1563,8 +1733,14 @@ function bindEvents() {
   // Discover sub-tabs
   $$('[data-discover-mode]').forEach(btn =>
     btn.addEventListener('click', () => {
+      clearTimeout(searchDebounce);
+      cancelSearch();
       state.discoverMode = btn.dataset.discoverMode;
-      $('#searchInput').value = state.discoverMode === 'external' ? state.discoveryQuery : '';
+      state.discoveryQuery = '';
+      state.search = createDefaultSearchState();
+      $('#searchInput').value = '';
+      $('#searchField').value = 'all';
+      $('#searchKind').value = 'studio';
       renderDiscover();
     })
   );
@@ -1576,7 +1752,6 @@ function bindEvents() {
     else if (state.view === 'discover') renderDiscover();
     else { state.filters.q = $('#searchInput').value; renderLibrary(); }
   });
-  let searchDebounce = null;
   $('#searchInput').addEventListener('input', e => {
     clearTimeout(searchDebounce);
     if (state.view === 'discover' && state.discoverMode === 'external') {
@@ -1619,7 +1794,7 @@ function bindEvents() {
       yearTo: state.filters.yearTo,
       q: state.filters.q
     };
-    setView('display');
+    setView('display', { preserveDisplayFilters: true });
   });
 
   // Wall Display controls
@@ -1729,7 +1904,7 @@ function bindEvents() {
       yearTo: state.panelFilters.yearTo,
       q: state.panelFilters.q
     };
-    setView('display');
+    setView('display', { preserveDisplayFilters: true });
   });
 
   // Rankings metric
@@ -1751,7 +1926,7 @@ function bindEvents() {
   $('#showListOnWallBtn').addEventListener('click', () => {
     if (!state.activeListDetail) return;
     state.displayFilters = { status: 'all', artistId: '', labelId: '', listId: String(state.activeListDetail.list_id), minRating: '', yearFrom: '', yearTo: '', q: '' };
-    setView('display');
+    setView('display', { preserveDisplayFilters: true });
   });
   $('#addAlbumToListForm').addEventListener('submit', async e => {
     e.preventDefault();
@@ -1767,6 +1942,7 @@ function bindEvents() {
   // Catalog tabs & CRUD
   $$('[data-catalog-tab]').forEach(btn =>
     btn.addEventListener('click', () => {
+      clearTimeout(searchDebounce);
       state.catalogTab = btn.dataset.catalogTab;
       state.catalogQuery = '';
       $('#catalogSearchInput').value = '';
@@ -2008,12 +2184,12 @@ function bindEvents() {
       const res = state.authMode === 'register'
         ? await authApi.register(username, password)
         : await authApi.login(username, password);
+      resetStateForAccountSwitch();
       state.user = res.user;
-      state.activeListId = null;
       updateAuthUI();
       $('#authDialog').close();
       toast(`欢迎，${res.user.username}`);
-      await Promise.all([refreshStats(), renderCurrentView()]);
+      await setView('home');
     } catch (error) {
       $('#authError').textContent = error.message;
       $('#authError').hidden = false;
@@ -2057,14 +2233,12 @@ function bindEvents() {
     $('#profileError').hidden = true;
     try {
       await authApi.deleteMe(password);
+      resetStateForAccountSwitch();
       state.user = null;
-      state.collections = [];
-      state.lists = [];
-      state.activeListId = null;
       updateAuthUI();
       $('#authDialog').close();
       toast('账号已注销，个人收藏与专题清单已级联清理');
-      await renderCurrentView();
+      await setView('home');
     } catch (error) {
       $('#profileError').textContent = error.message;
       $('#profileError').hidden = false;
@@ -2072,14 +2246,12 @@ function bindEvents() {
   });
   $('#logoutBtn').addEventListener('click', async () => {
     await authApi.logout();
+    resetStateForAccountSwitch();
     state.user = null;
-    state.collections = [];
-    state.lists = [];
-    state.activeListId = null;
     updateAuthUI();
     $('#authDialog').close();
     toast('已退出登录');
-    await renderCurrentView();
+    await setView('home');
   });
 
   // Backup import / export
@@ -2133,7 +2305,7 @@ function bindEvents() {
 async function bootstrap() {
   bindEvents();
   await Promise.all([checkDbStatus(), refreshSession()]);
-  await setView(state.user ? 'wall' : 'home');
+  await setView('home');
 }
 
 bootstrap();

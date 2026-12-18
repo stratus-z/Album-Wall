@@ -288,6 +288,8 @@ export function createApp({
           albumType: url.searchParams.get('albumType') || '',
           yearFrom: url.searchParams.get('yearFrom') || '',
           yearTo: url.searchParams.get('yearTo') || '',
+          sortBy: url.searchParams.get('sortBy') || '',
+          sortDir: url.searchParams.get('sortDir') || '',
           limit: url.searchParams.get('limit') || 200,
           offset: url.searchParams.get('offset') || 0
         });
@@ -404,7 +406,12 @@ export function createApp({
 
       // ---- E2: 艺人 CRUD ----
       if (path === '/api/artists' && method === 'GET') {
-        const items = await repo.listArtists(getDb(), { q: url.searchParams.get('q') || '', limit: url.searchParams.get('limit') });
+        const items = await repo.listArtists(getDb(), {
+          q: url.searchParams.get('q') || '',
+          limit: url.searchParams.get('limit'),
+          sortBy: url.searchParams.get('sortBy') || '',
+          sortDir: url.searchParams.get('sortDir') || ''
+        });
         return json(res, 200, { items });
       }
       if (path === '/api/artists' && method === 'POST') {
@@ -428,7 +435,12 @@ export function createApp({
 
       // ---- E4: 唱片公司 CRUD ----
       if (path === '/api/labels' && method === 'GET') {
-        const items = await repo.listLabels(getDb(), { q: url.searchParams.get('q') || '', limit: url.searchParams.get('limit') });
+        const items = await repo.listLabels(getDb(), {
+          q: url.searchParams.get('q') || '',
+          limit: url.searchParams.get('limit'),
+          sortBy: url.searchParams.get('sortBy') || '',
+          sortDir: url.searchParams.get('sortDir') || ''
+        });
         return json(res, 200, { items });
       }
       if (path === '/api/labels' && method === 'POST') {
@@ -452,7 +464,12 @@ export function createApp({
 
       // ---- E5: 歌曲作品 CRUD ----
       if (path === '/api/songs' && method === 'GET') {
-        const items = await repo.listSongs(getDb(), { q: url.searchParams.get('q') || '', limit: url.searchParams.get('limit') });
+        const items = await repo.listSongs(getDb(), {
+          q: url.searchParams.get('q') || '',
+          limit: url.searchParams.get('limit'),
+          sortBy: url.searchParams.get('sortBy') || '',
+          sortDir: url.searchParams.get('sortDir') || ''
+        });
         return json(res, 200, { items });
       }
       if (path === '/api/songs' && method === 'POST') {
