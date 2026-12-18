@@ -1,5 +1,5 @@
 import { apiUrl } from './api.js';
-import { coverLoader } from './cover-loader.js';
+import { coverLoader, isExternalCoverUrl } from './cover-loader.js';
 
 const PLACEHOLDER = new URL('./cover-placeholder.svg', import.meta.url).href;
 
@@ -47,7 +47,13 @@ export function createWall(canvas, { welcome = false } = {}) {
     const image = new Image();
     const entry = { image, ready: false, release: () => {} };
     image.onload = () => { entry.ready = true; };
-    entry.release = coverLoader().subscribe(url, source => { image.src = source; });
+    if (isExternalCoverUrl(url)) {
+      image.crossOrigin = 'anonymous';
+      image.referrerPolicy = 'no-referrer';
+      image.src = url;
+    } else {
+      entry.release = coverLoader().subscribe(url, source => { image.src = source; });
+    }
     images.set(url, entry);
     return entry;
   }
@@ -102,7 +108,7 @@ export function createWall(canvas, { welcome = false } = {}) {
           scene.beginPath(); scene.arc(0,0,size*.35,0,Math.PI*2); scene.fillStyle='#28322bd9';scene.fill();
           scene.beginPath();scene.arc(0,0,size*.09,0,Math.PI*2);scene.fillStyle='#d2dbb3';scene.fill();
         }
-        scene.fillStyle=foreground; scene.font='500 10px "Segoe UI", sans-serif';
+        scene.fillStyle='#263a30'; scene.font='500 10px "Segoe UI", sans-serif';
         scene.save(); scene.beginPath(); scene.rect(-size/2,size/2+3,size,30);scene.clip();
         scene.fillText(album.title,-size/2,size/2+16);
         scene.restore();scene.restore();

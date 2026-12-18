@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCoverLoader } from '../public/cover-loader.js';
+import { createCoverLoader, isExternalCoverUrl } from '../public/cover-loader.js';
 
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const image = () => new Response(new Uint8Array([255,216,255]), {headers:{'content-type':'image/jpeg'}});
@@ -80,4 +80,12 @@ test('a confirmed missing cover is not retried on every render', async t => {
   loader.subscribe('missing', () => {});
   await turn();
   assert.equal(calls, 1);
+});
+
+test('isExternalCoverUrl distinguishes same-origin API routes from external cover URLs', () => {
+  assert.equal(isExternalCoverUrl('/api/cover/1234'), false);
+  assert.equal(isExternalCoverUrl('./cover-placeholder.svg'), false);
+  assert.equal(isExternalCoverUrl('blob:http://127.0.0.1:3000/abc'), false);
+  assert.equal(isExternalCoverUrl('https://cdn.example.com/album.jpg'), true);
+  assert.equal(isExternalCoverUrl('http://img.example.org/cover.png'), true);
 });

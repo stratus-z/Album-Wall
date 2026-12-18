@@ -1,5 +1,15 @@
 const PLACEHOLDER = new URL('./cover-placeholder.svg', import.meta.url).href;
 
+export function isExternalCoverUrl(url) {
+  if (!/^https?:\/\//i.test(String(url || ''))) return false;
+  if (typeof globalThis.location?.origin !== 'string') return true;
+  try {
+    return new URL(url, globalThis.location.href).origin !== globalThis.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 // DOM cards and canvas walls share this loader. One URL has one request, and
 // requests with no remaining visible consumer are cancelled, including retries.
 export function createCoverLoader({ fetchImpl = globalThis.fetch, concurrency = 4,
@@ -137,6 +147,7 @@ function observeImages() {
   }).observe(document.body, { childList: true, subtree: true });
   document.addEventListener('visibilitychange', () => {
     for (const [img, state] of observed) {
+      if (state.external) continue;
       state.release?.(); state.release = null;
       visibility.unobserve(img);
       if (!document.hidden) visibility.observe(img);
@@ -148,8 +159,16 @@ export function setCoverImage(img, url) {
   observeImages();
   observed.get(img)?.release?.();
   visibility.unobserve(img);
+  img.onerror = null;
+  if (isExternalCoverUrl(url)) {
+    observed.set(img, { url, release: null, external: true });
+    img.referrerPolicy = 'no-referrer';
+    img.onerror = () => { img.onerror = null; img.src = PLACEHOLDER; };
+    img.src = url;
+    return;
+  }
   img.src = PLACEHOLDER;
-  observed.set(img, { url, release: null });
+  observed.set(img, { url, release: null, external: false });
   visibility.observe(img);
 }
 

@@ -600,7 +600,98 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   assert.equal(songsIdAsc.status, 200);
   assert.ok(songsIdAsc.data.items[0].song_id <= songsIdAsc.data.items.at(-1).song_id);
 
-  // 15. Re-run 05_check.sql AFTER heavy real-world mutations (must stay self-contained & leave zero residue)
+  // 15. Rating filter validation (reject NaN / out-of-range) & strict [minRating, maxRating] + includeUnrated semantics
+  assert.equal((await apiJson(base, '/api/collections?minRating=abc', { token: aliceToken })).status, 400);
+  assert.equal((await apiJson(base, '/api/collections?maxRating=12', { token: aliceToken })).status, 400);
+  assert.equal((await apiJson(base, '/api/collections?minRating=-0.5', { token: aliceToken })).status, 400);
+
+  const rangeStrict = await apiJson(base, '/api/collections?minRating=8&maxRating=9&includeUnrated=false', { token: aliceToken });
+  assert.equal(rangeStrict.status, 200);
+  assert.ok(rangeStrict.data.items.length > 0);
+  assert.ok(rangeStrict.data.items.every(it => it.rating !== null && it.rating >= 8 && it.rating <= 9));
+
+  const rangeWithUnrated = await apiJson(base, '/api/collections?minRating=8&maxRating=9&includeUnrated=true', { token: aliceToken });
+  assert.equal(rangeWithUnrated.status, 200);
+  assert.ok(rangeWithUnrated.data.items.every(it => it.rating === null || (it.rating >= 8 && it.rating <= 9)));
+  assert.ok(rangeWithUnrated.data.items.length >= rangeStrict.data.items.length);
+
+  // 16. V2 JSON export -> import round-trip (collections + lists + shared album reuse + brand-new album creation)
+  const exportedZhou = await apiJson(base, '/api/backup/export', { token: zhouToken });
+  assert.equal(exportedZhou.status, 200);
+  assert.equal(exportedZhou.data.version, 2);
+  assert.ok(Array.isArray(exportedZhou.data.collections) && exportedZhou.data.collections.length >= 2);
+  assert.ok(Array.isArray(exportedZhou.data.lists) && exportedZhou.data.lists.length >= 1);
+
+  const regRoundtrip = await apiJson(base, '/api/auth/register', {
+    method: 'POST',
+    body: { username: 'test_roundtrip', password: 'roundtrip_password' }
+  });
+  assert.equal(regRoundtrip.status, 201);
+  const roundtripToken = regRoundtrip.data.token;
+
+  const v2ImportRes = await apiJson(base, '/api/backup/import', {
+    method: 'POST',
+    token: roundtripToken,
+    body: exportedZhou.data
+  });
+  assert.equal(v2ImportRes.status, 200);
+  assert.equal(v2ImportRes.data.importedAlbums, 0, 'existing catalog albums should be reused without duplication');
+  assert.equal(v2ImportRes.data.importedCollections, exportedZhou.data.collections.length);
+  assert.equal(v2ImportRes.data.importedLists, exportedZhou.data.lists.length);
+
+  const rtCollections = await apiJson(base, '/api/collections', { token: roundtripToken });
+  assert.equal(rtCollections.data.items.length, exportedZhou.data.collections.length);
+  const rtLists = await apiJson(base, '/api/lists', { token: roundtripToken });
+  assert.equal(rtLists.data.items.length, exportedZhou.data.lists.length);
+
+  // Also verify v2 import creates brand-new local albums + artists + labels + lists atomically
+  const v2NewImport = await apiJson(base, '/api/backup/import', {
+    method: 'POST',
+    token: roundtripToken,
+    body: {
+      version: 2,
+      collections: [
+        {
+          title: 'V2 新恢复专辑',
+          album_type: 'ep',
+          first_release_year: 2024,
+          artist_names: 'AC/DC / 恢复测试艺人',
+          label_names: '恢复测试厂牌',
+          status: 'listened',
+          rating: 8.5,
+          review: 'v2 回环导入验证'
+        }
+      ],
+      lists: [
+        {
+          name: 'V2 恢复清单',
+          description: '包含新创建专辑的清单',
+          items: [
+            {
+              title: 'V2 新恢复专辑',
+              album_type: 'ep',
+              first_release_year: 2024,
+              display_order: 1
+            }
+          ]
+        }
+      ]
+    }
+  });
+  assert.equal(v2NewImport.status, 200);
+  assert.equal(v2NewImport.data.importedAlbums, 1);
+  assert.equal(v2NewImport.data.importedCollections, 1);
+  assert.equal(v2NewImport.data.importedLists, 1);
+
+  // Invalid backup format still rejected with 400
+  const invalidBackup = await apiJson(base, '/api/backup/import', {
+    method: 'POST',
+    token: roundtripToken,
+    body: { version: 99, foo: 'bar' }
+  });
+  assert.equal(invalidBackup.status, 400);
+
+  // 17. Re-run 05_check.sql AFTER heavy real-world mutations (must stay self-contained & leave zero residue)
   const postMutationCheck = await runSqlScriptFile(resolve(sqlDir, '05_check.sql'), instance.config);
   const postCheckOutput = postMutationCheck
     .flatMap(r => Array.isArray(r.rows) ? r.rows : [])

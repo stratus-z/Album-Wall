@@ -1032,14 +1032,22 @@ export async function queryUserCollections(db, userId, filters = {}) {
     conditions.push(`v.first_release_year <= ${push(cleanYear(filters.yearTo))}`);
   }
 
-  const hasMin = filters.minRating !== undefined && filters.minRating !== '';
-  const hasMax = filters.maxRating !== undefined && filters.maxRating !== '';
+  const hasMin = filters.minRating !== undefined && filters.minRating !== null && String(filters.minRating).trim() !== '';
+  const hasMax = filters.maxRating !== undefined && filters.maxRating !== null && String(filters.maxRating).trim() !== '';
   const includeUnrated = filters.includeUnrated === true || filters.includeUnrated === 'true' || filters.includeUnrated === '1';
 
   if (hasMin || hasMax) {
     const ratingClauses = [];
-    if (hasMin) ratingClauses.push(`v.rating >= ${push(Number(filters.minRating))}`);
-    if (hasMax) ratingClauses.push(`v.rating <= ${push(Number(filters.maxRating))}`);
+    if (hasMin) {
+      const minVal = cleanRating(filters.minRating);
+      if (minVal < 0 || minVal > 10) throw new ApiError(400, '最低评分须在 0.0 至 10.0 之间');
+      ratingClauses.push(`v.rating >= ${push(minVal)}`);
+    }
+    if (hasMax) {
+      const maxVal = cleanRating(filters.maxRating);
+      if (maxVal < 0 || maxVal > 10) throw new ApiError(400, '最高评分须在 0.0 至 10.0 之间');
+      ratingClauses.push(`v.rating <= ${push(maxVal)}`);
+    }
     const rangeExpr = '(' + ratingClauses.join(' AND ') + ')';
     conditions.push(includeUnrated ? `(v.rating IS NULL OR ${rangeExpr})` : `(v.rating IS NOT NULL AND ${rangeExpr})`);
   }
@@ -1383,90 +1391,254 @@ export async function getUserStatsAndRankings(db, userId) {
 // 备份导入与导出（兼容队友原有 backups/album-wall.json 的 170 条记录）
 // ============================================================================
 
+async function resolveOrCreateV2AlbumInTx(tx, item) {
+  const title = cleanStr(item?.title, 300);
+  if (!title) return { albumId: null, created: false };
+
+  const extSource = item.external_source && item.external_source !== 'local'
+    ? cleanStr(item.external_source, 64)
+    : null;
+  const extId = extSource ? cleanStr(item.external_id, 128) : null;
+  const albumType = normalizeAlbumType(item.album_type || 'album');
+  const year = (() => {
+    try { return cleanYear(item.first_release_year); } catch { return null; }
+  })();
+  const coverUrl = cleanStr(item.cover_url, 1000);
+  const description = cleanStr(item.description, 5000);
+
+  if (extSource && extId) {
+    const existing = await tx.queryOne(
+      'SELECT album_id FROM album WHERE external_source = $1 AND external_id = $2',
+      [extSource, extId]
+    );
+    if (existing) return { albumId: existing.album_id, created: false };
+  } else {
+    const hintedId = Number(item.album_id);
+    if (Number.isInteger(hintedId) && hintedId > 0) {
+      const byId = await tx.queryOne(
+        'SELECT album_id FROM album WHERE album_id = $1 AND LOWER(title) = LOWER($2)',
+        [hintedId, title]
+      );
+      if (byId) return { albumId: byId.album_id, created: false };
+    }
+    const byMeta = await tx.queryOne(
+      `SELECT album_id FROM album
+       WHERE LOWER(title) = LOWER($1)
+         AND external_source IS NULL
+         AND ((first_release_year IS NULL AND $2::smallint IS NULL) OR first_release_year = $2::smallint)
+       LIMIT 1`,
+      [title, year]
+    );
+    if (byMeta) return { albumId: byMeta.album_id, created: false };
+  }
+
+  const created = await tx.queryOne(
+    `INSERT INTO album (title, album_type, first_release_year, cover_url, description, external_source, external_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING album_id`,
+    [title, albumType, year, coverUrl, description, extSource && extId ? extSource : null, extSource && extId ? extId : null]
+  );
+  const albumId = created.album_id;
+
+  const artistNames = Array.isArray(item.artists) && item.artists.length
+    ? item.artists.map(ar => (typeof ar === 'string' ? ar : (ar?.primary_name || ar?.name))).filter(Boolean)
+    : String(item.artist_names || '')
+        .split(/\s+\/\s+/)
+        .map(s => s.trim())
+        .filter(s => s && s !== '未知艺人');
+
+  for (const name of artistNames) {
+    const artistId = await findOrCreateArtistInTx(tx, { primary_name: name });
+    await tx.execute(
+      'INSERT INTO album_artist (album_id, artist_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [albumId, artistId, 'primary']
+    );
+  }
+
+  const labelNames = Array.isArray(item.labels) && item.labels.length
+    ? item.labels.map(lb => (typeof lb === 'string' ? lb : lb?.name)).filter(Boolean)
+    : String(item.label_names || '')
+        .split(/\s+\/\s+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+
+  for (const name of labelNames) {
+    const labelId = await findOrCreateLabelInTx(tx, { name });
+    await tx.execute(
+      'INSERT INTO album_label (album_id, label_id, label_role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [albumId, labelId, 'release']
+    );
+  }
+
+  return { albumId, created: true };
+}
+
 export async function importJsonBackupToDb(db, userId, backupJson) {
   const uid = cleanPositiveInt(userId, '用户 ID');
-  const records = Array.isArray(backupJson?.records) ? backupJson.records : null;
-  if (!records || records.length > 20000) {
+  const isV1 = Array.isArray(backupJson?.records);
+  const isV2 = !isV1 && Array.isArray(backupJson?.collections);
+
+  if (!isV1 && !isV2) {
     throw new ApiError(400, '不是受支持的唱片墙 JSON 备份格式');
+  }
+  if (isV1 && backupJson.records.length > 20000) {
+    throw new ApiError(400, '不是受支持的唱片墙 JSON 备份格式');
+  }
+  if (isV2) {
+    if (backupJson.collections.length > 20000) {
+      throw new ApiError(400, '不是受支持的唱片墙 JSON 备份格式');
+    }
+    if (backupJson.lists !== undefined && (!Array.isArray(backupJson.lists) || backupJson.lists.length > 2000)) {
+      throw new ApiError(400, '不是受支持的唱片墙 JSON 备份格式');
+    }
   }
 
   let importedAlbums = 0;
   let importedCollections = 0;
+  let importedLists = 0;
   let skippedDeleted = 0;
 
   await db.withTransaction(async tx => {
-    for (const rec of records) {
-      if (rec?.deletedAt) {
-        skippedDeleted += 1;
-        continue;
-      }
-      const a = rec?.album;
-      if (!a?.title) continue;
+    if (isV1) {
+      for (const rec of backupJson.records) {
+        if (rec?.deletedAt) {
+          skippedDeleted += 1;
+          continue;
+        }
+        const a = rec?.album;
+        if (!a?.title) continue;
 
-      const extSource = a.source && a.source !== 'local' ? cleanStr(a.source, 64) : null;
-      const extId = extSource ? cleanStr(a.id, 128) : null;
-      const albumType = normalizeAlbumType(a.type || 'album');
-      const year = (() => {
-        try { return cleanYear(a.year); } catch { return null; }
-      })();
+        const extSource = a.source && a.source !== 'local' ? cleanStr(a.source, 64) : null;
+        const extId = extSource ? cleanStr(a.id, 128) : null;
+        const albumType = normalizeAlbumType(a.type || 'album');
+        const year = (() => {
+          try { return cleanYear(a.year); } catch { return null; }
+        })();
 
-      let albumId = null;
-      if (extSource && extId) {
-        const existing = await tx.queryOne(
-          'SELECT album_id FROM album WHERE external_source = $1 AND external_id = $2',
-          [extSource, extId]
-        );
-        if (existing) albumId = existing.album_id;
-      }
-      if (!albumId) {
-        const created = await tx.queryOne(
-          `INSERT INTO album (title, album_type, first_release_year, cover_url, description, external_source, external_id)
-           VALUES ($1, $2, $3, NULL, $4, $5, $6)
-           RETURNING album_id`,
-          [
-            cleanRequiredStr(a.title, '专辑标题', 300),
-            albumType,
-            year,
-            Array.isArray(a.titleAliases) && a.titleAliases.length ? `别名：${a.titleAliases.join(' / ')}` : null,
-            extSource,
-            extId
-          ]
-        );
-        albumId = created.album_id;
-        importedAlbums += 1;
-      }
+        let albumId = null;
+        if (extSource && extId) {
+          const existing = await tx.queryOne(
+            'SELECT album_id FROM album WHERE external_source = $1 AND external_id = $2',
+            [extSource, extId]
+          );
+          if (existing) albumId = existing.album_id;
+        }
+        if (!albumId) {
+          const created = await tx.queryOne(
+            `INSERT INTO album (title, album_type, first_release_year, cover_url, description, external_source, external_id)
+             VALUES ($1, $2, $3, NULL, $4, $5, $6)
+             RETURNING album_id`,
+            [
+              cleanRequiredStr(a.title, '专辑标题', 300),
+              albumType,
+              year,
+              Array.isArray(a.titleAliases) && a.titleAliases.length ? `别名：${a.titleAliases.join(' / ')}` : null,
+              extSource,
+              extId
+            ]
+          );
+          albumId = created.album_id;
+          importedAlbums += 1;
+        }
 
-      const artistsInput = Array.isArray(a.artists) && a.artists.length
-        ? a.artists
-        : (a.artist ? [{ name: a.artist }] : []);
+        const artistsInput = Array.isArray(a.artists) && a.artists.length
+          ? a.artists
+          : (a.artist ? [{ name: a.artist }] : []);
 
-      for (const ar of artistsInput) {
-        if (!ar?.name) continue;
-        const arExtSource = extSource && ar.id ? extSource : null;
-        const arExtId = arExtSource ? cleanStr(ar.id, 128) : null;
-        const artistId = await findOrCreateArtistInTx(tx, {
-          primary_name: ar.name,
-          local_name: Array.isArray(ar.aliases) ? ar.aliases.find(alias => alias && alias !== ar.name) : null,
-          external_source: arExtSource,
-          external_id: arExtId
-        });
-        await tx.execute(
-          'INSERT INTO album_artist (album_id, artist_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
-          [albumId, artistId, 'primary']
-        );
+        for (const ar of artistsInput) {
+          if (!ar?.name) continue;
+          const arExtSource = extSource && ar.id ? extSource : null;
+          const arExtId = arExtSource ? cleanStr(ar.id, 128) : null;
+          const artistId = await findOrCreateArtistInTx(tx, {
+            primary_name: ar.name,
+            local_name: Array.isArray(ar.aliases) ? ar.aliases.find(alias => alias && alias !== ar.name) : null,
+            external_source: arExtSource,
+            external_id: arExtId
+          });
+          await tx.execute(
+            'INSERT INTO album_artist (album_id, artist_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+            [albumId, artistId, 'primary']
+          );
+        }
+
+        const status = normalizeCollectionStatus(rec.status || 'wish');
+        const rating = status === 'listened' ? cleanRating(rec.rating) : null;
+        const review = cleanStr(rec.note ?? rec.review, 5000);
+        await tx.execute('CALL set_collection($1::bigint, $2::bigint, $3::text, $4::numeric, $5::text)', [
+          uid, albumId, status, rating, review
+        ]);
+        importedCollections += 1;
       }
+      return;
+    }
+
+    // V2 format exported by exportUserBackupFromDb ({ version: 2, collections, lists })
+    for (const rec of backupJson.collections) {
+      const { albumId, created } = await resolveOrCreateV2AlbumInTx(tx, rec);
+      if (!albumId) continue;
+      if (created) importedAlbums += 1;
 
       const status = normalizeCollectionStatus(rec.status || 'wish');
       const rating = status === 'listened' ? cleanRating(rec.rating) : null;
-      const review = cleanStr(rec.note ?? rec.review, 5000);
+      const review = cleanStr(rec.review ?? rec.note, 5000);
       await tx.execute('CALL set_collection($1::bigint, $2::bigint, $3::text, $4::numeric, $5::text)', [
         uid, albumId, status, rating, review
       ]);
       importedCollections += 1;
     }
+
+    if (Array.isArray(backupJson.lists)) {
+      for (const lst of backupJson.lists) {
+        const listName = cleanStr(lst?.name, 100);
+        if (!listName) continue;
+        const listDesc = cleanStr(lst?.description, 2000);
+
+        let listId = null;
+        const existingList = await tx.queryOne(
+          'SELECT list_id FROM album_list WHERE user_id = $1 AND name = $2',
+          [uid, listName]
+        );
+        if (existingList) {
+          listId = existingList.list_id;
+          if (listDesc !== null) {
+            await tx.execute(
+              'UPDATE album_list SET description = $1 WHERE list_id = $2 AND user_id = $3',
+              [listDesc, listId, uid]
+            );
+          }
+        } else {
+          const createdList = await tx.queryOne(
+            'INSERT INTO album_list (user_id, name, description) VALUES ($1, $2, $3) RETURNING list_id',
+            [uid, listName, listDesc]
+          );
+          listId = createdList.list_id;
+          importedLists += 1;
+        }
+
+        if (Array.isArray(lst.items)) {
+          const orderedItems = [...lst.items].sort(
+            (a, b) => (Number(a?.display_order) || 0) - (Number(b?.display_order) || 0)
+          );
+          for (const li of orderedItems) {
+            const { albumId, created } = await resolveOrCreateV2AlbumInTx(tx, li);
+            if (!albumId) continue;
+            if (created) importedAlbums += 1;
+            const existsItem = await tx.queryOne(
+              'SELECT 1 FROM album_list_item WHERE list_id = $1 AND album_id = $2',
+              [listId, albumId]
+            );
+            if (!existsItem) {
+              await tx.execute('CALL add_album_to_list($1::bigint, $2::bigint, $3::bigint)', [
+                uid, listId, albumId
+              ]);
+            }
+          }
+        }
+      }
+    }
   });
 
-  return { importedAlbums, importedCollections, skippedDeleted };
+  return { importedAlbums, importedCollections, importedLists, skippedDeleted };
 }
 
 export async function exportUserBackupFromDb(db, userId) {

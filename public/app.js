@@ -56,6 +56,8 @@ function createDefaultDisplayFilters() {
     labelId: '',
     listId: '',
     minRating: '',
+    maxRating: '',
+    includeUnrated: false,
     yearFrom: '',
     yearTo: '',
     q: ''
@@ -109,6 +111,7 @@ const state = {
   // Loaded server data
   stats: null,
   collections: [],
+  filteredCollections: [],
   localAlbums: [],
   lists: [],
   activeListId: null,
@@ -196,6 +199,7 @@ function resetStateForAccountSwitch() {
   state.catalogTab = 'albums';
   state.stats = null;
   state.collections = [];
+  state.filteredCollections = [];
   state.lists = [];
   state.activeListId = null;
   state.activeListDetail = null;
@@ -425,9 +429,31 @@ function bindGrid(root = $('#albumGrid')) {
   root.querySelector('#retryBtn')?.addEventListener('click', () => runExternalSearch(state.search.items.length > 0));
 }
 
+function findKnownCollectionRecord(albumId) {
+  const sources =
+    state.view === 'filters'
+      ? [state.filteredCollections, state.collections, state.localAlbums]
+      : state.view === 'discover'
+        ? [state.localAlbums, state.collections, state.filteredCollections]
+        : [state.collections, state.filteredCollections, state.localAlbums];
+
+  for (const list of sources) {
+    const item = list.find(x => x.album_id === albumId);
+    if (!item) continue;
+    const status = item.status ?? item.my_status ?? null;
+    if (!status) return null;
+    return {
+      status,
+      rating: item.rating ?? item.my_rating ?? null,
+      review: item.review ?? item.my_review ?? null
+    };
+  }
+  return null;
+}
+
 async function quickMarkDbAlbum(albumId, status) {
   if (!state.user) { openAuthModal(); toast('请先登录账号后再维护个人收藏'); return; }
-  const existing = state.collections.find(c => c.album_id === albumId);
+  const existing = findKnownCollectionRecord(albumId);
   if (existing && existing.status === status) {
     if (status === 'listened') {
       state.quickRatingAlbumId = albumId;
@@ -450,7 +476,7 @@ async function quickMarkDbAlbum(albumId, status) {
 
 async function quickRateDbAlbum(albumId, rating) {
   if (!state.user) return;
-  const existing = state.collections.find(c => c.album_id === albumId);
+  const existing = findKnownCollectionRecord(albumId);
   try {
     await collectionApi.upsert(albumId, { status: 'listened', rating, review: existing?.review ?? null });
     state.quickRatingAlbumId = null;
@@ -475,7 +501,7 @@ async function importExternalResult(index, desiredStatus) {
       `${res.imported ? '已事务导入' : '本地已存在，已复用'}《${res.album.title}》（${trackCount} 首曲目 · ${labelCount} 家厂牌）` +
       (desiredStatus ? ` · 已加入${desiredStatus === 'wish' ? '想听' : '听过'}` : '')
     );
-    await refreshStats();
+    await Promise.all([refreshStats(), checkDbStatus()]);
     if (!desiredStatus) {
       await openAlbumModal(res.album.album_id);
     } else if (desiredStatus === 'listened') {
@@ -569,6 +595,7 @@ async function renderDiscover() {
   $('#loginGate').hidden = true;
   $('#librarySection').hidden = false;
   $$('[data-discover-mode]').forEach(btn => btn.classList.toggle('active', btn.dataset.discoverMode === state.discoverMode));
+  $('#sectionTitle').firstChild.textContent = state.discoverMode === 'local' ? '共享本地曲库 ' : '外部检索结果 ';
 
   if (state.discoverMode === 'local') {
     $('#searchField').hidden = true;
@@ -1081,7 +1108,7 @@ async function deleteCatalogEntity(kind, id) {
     else if (kind === 'label') await labelApi.remove(id);
     else if (kind === 'song') await songApi.remove(id);
     toast(`已删除${labelMap[kind]} #${id}`);
-    renderCatalogView();
+    await Promise.all([checkDbStatus(), refreshStats(), renderCatalogView()]);
   } catch (error) {
     toast(error.message);
   }
@@ -1229,6 +1256,7 @@ async function renderFilterPanelView() {
       sort: 'rating'
     });
     const items = res.items || [];
+    state.filteredCollections = items;
     $('#filterResultCount').textContent = `${items.length} 张`;
     $('#filterGrid').innerHTML = items.length
       ? items.map(item => dbAlbumCard(item)).join('')
@@ -1262,13 +1290,26 @@ async function renderWallDisplayView() {
     const totalAll = state.stats?.summary?.total ?? items.length;
     displayWall.setAlbums(items);
     $('#wallCount').textContent = `展示 ${items.length} / ${totalAll} 张收藏`;
-    $('#wallFilterSummary').textContent = f.minRating !== ''
-      ? `PostgreSQL 原生 SQL 筛选：评分 ≥ ${Number(f.minRating).toFixed(1)}（自动排除未评分唱片）`
-      : '筛选结果来自 PostgreSQL 原生 SQL 查询，并实时应用于全屏展示与 PNG 导出';
+    const hasMin = f.minRating !== '' && f.minRating !== null && f.minRating !== undefined;
+    const hasMax = f.maxRating !== '' && f.maxRating !== null && f.maxRating !== undefined;
+    if (hasMin && hasMax) {
+      const rangeText = Number(f.minRating) === Number(f.maxRating)
+        ? `${Number(f.minRating).toFixed(1)} 分`
+        : `${Number(f.minRating).toFixed(1)}–${Number(f.maxRating).toFixed(1)} 分`;
+      $('#wallFilterSummary').textContent =
+        `PostgreSQL 原生 SQL 范围筛选：评分 ${rangeText}（${f.includeUnrated ? '包含未评分唱片' : '仅已评分唱片'}）`;
+    } else if (hasMin) {
+      $('#wallFilterSummary').textContent =
+        `PostgreSQL 原生 SQL 筛选：评分 ≥ ${Number(f.minRating).toFixed(1)}（自动排除未评分唱片）`;
+    } else {
+      $('#wallFilterSummary').textContent =
+        '筛选结果来自 PostgreSQL 原生 SQL 查询，并实时应用于全屏展示与 PNG 导出';
+    }
     $('#wallEmpty').hidden = items.length > 0;
     $('#displayCanvas').hidden = !items.length;
     $('#exportWallBtn').disabled = !items.length;
     $('#pauseWallBtn').disabled = !items.length;
+    $('#fullscreenWallBtn').disabled = !items.length;
     $('#pauseWallBtn').textContent = displayWall.paused ? '继续滚动' : '暂停滚动';
     displayWall.show(items.length > 0);
   } catch (error) {
@@ -1407,7 +1448,7 @@ async function openAlbumModal(albumId, initialTab = 'collection') {
           await albumApi.removeArtist(album.album_id, Number(btn.dataset.unlinkArtist), btn.dataset.unlinkRole);
           toast('已移除艺人参与关系');
           await openAlbumModal(album.album_id, 'manage');
-          renderCurrentView();
+          await Promise.all([refreshStats(), renderCurrentView()]);
         } catch (error) { toast(error.message); }
       })
     );
@@ -1421,7 +1462,7 @@ async function openAlbumModal(albumId, initialTab = 'collection') {
           await albumApi.removeLabel(album.album_id, Number(btn.dataset.unlinkLabel), btn.dataset.unlinkRole);
           toast('已移除唱片公司关联');
           await openAlbumModal(album.album_id, 'manage');
-          renderCurrentView();
+          await Promise.all([refreshStats(), renderCurrentView()]);
         } catch (error) { toast(error.message); }
       })
     );
@@ -1452,7 +1493,7 @@ async function openAlbumModal(albumId, initialTab = 'collection') {
           await albumApi.removeTrack(album.album_id, Number(btn.dataset.delTrackDisc), Number(btn.dataset.delTrackNo));
           toast('已移除该曲目位置');
           await openAlbumModal(album.album_id, 'manage');
-          renderCurrentView();
+          await renderCurrentView();
         } catch (error) { toast(error.message); }
       })
     );
@@ -1555,7 +1596,7 @@ function openEntityModal(kind, existing = null) {
   }
 
   $('#entityFormFields').innerHTML = html;
-  $('#entityDialog').showModal();
+  if (!$('#entityDialog').open) $('#entityDialog').showModal();
 }
 
 // ============================================================================
@@ -1666,7 +1707,7 @@ function openAuthModal(mode = 'login') {
 }
 
 async function openSettingsModal() {
-  $('#settingsDialog').showModal();
+  if (!$('#settingsDialog').open) $('#settingsDialog').showModal();
   $('#dbSummaryText').textContent = '正在读取 PostgreSQL 表统计…';
   const status = await checkDbStatus();
   if (!status) {
@@ -1785,6 +1826,7 @@ function bindEvents() {
 
   $('#showFilteredWallBtn').addEventListener('click', () => {
     state.displayFilters = {
+      ...createDefaultDisplayFilters(),
       status: state.filters.status,
       artistId: state.filters.artistId,
       labelId: state.filters.labelId,
@@ -1807,7 +1849,14 @@ function bindEvents() {
     ['#wallYearFrom', 'yearFrom'],
     ['#wallYearTo', 'yearTo']
   ]) {
-    $(sel).addEventListener('change', e => { state.displayFilters[key] = e.target.value; renderWallDisplayView(); });
+    $(sel).addEventListener('change', e => {
+      state.displayFilters[key] = e.target.value;
+      if (key === 'minRating') {
+        state.displayFilters.maxRating = '';
+        state.displayFilters.includeUnrated = false;
+      }
+      renderWallDisplayView();
+    });
   }
   $('#wallQueryFilter').addEventListener('input', e => {
     clearTimeout(searchDebounce);
@@ -1815,7 +1864,7 @@ function bindEvents() {
     searchDebounce = setTimeout(() => renderWallDisplayView(), 220);
   });
   $('#resetWallFiltersBtn').addEventListener('click', () => {
-    state.displayFilters = { status: 'all', artistId: '', labelId: '', listId: '', minRating: '', yearFrom: '', yearTo: '', q: '' };
+    state.displayFilters = createDefaultDisplayFilters();
     renderWallDisplayView();
   });
   $('#pauseWallBtn').addEventListener('click', () => {
@@ -1864,12 +1913,16 @@ function bindEvents() {
     el.addEventListener('blur', rel);
   });
   $('#filterMinRating').addEventListener('input', e => {
-    state.panelFilters.minRating = String(Math.min(Number(e.target.value), Number(state.panelFilters.maxRating)));
+    const clamped = String(Math.min(Number(e.target.value), Number(state.panelFilters.maxRating)));
+    state.panelFilters.minRating = clamped;
+    e.target.value = clamped;
     updatePanelRangeSummary();
   });
   $('#filterMinRating').addEventListener('change', () => renderFilterPanelView());
   $('#filterMaxRating').addEventListener('input', e => {
-    state.panelFilters.maxRating = String(Math.max(Number(e.target.value), Number(state.panelFilters.minRating)));
+    const clamped = String(Math.max(Number(e.target.value), Number(state.panelFilters.minRating)));
+    state.panelFilters.maxRating = clamped;
+    e.target.value = clamped;
     updatePanelRangeSummary();
   });
   $('#filterMaxRating').addEventListener('change', () => renderFilterPanelView());
@@ -1890,16 +1943,23 @@ function bindEvents() {
     searchDebounce = setTimeout(() => renderFilterPanelView(), 220);
   });
   $('#resetPanelFiltersBtn').addEventListener('click', () => {
-    state.panelFilters = { status: 'all', artistId: '', labelId: '', listId: '', minRating: '0', maxRating: '10', includeUnrated: true, yearFrom: '', yearTo: '', q: '' };
+    state.panelFilters = createDefaultPanelFilters();
     renderFilterPanelView();
   });
   $('#showRangeOnWallBtn').addEventListener('click', () => {
+    const isFullRangeWithUnrated =
+      Number(state.panelFilters.minRating) === 0 &&
+      Number(state.panelFilters.maxRating) === 10 &&
+      state.panelFilters.includeUnrated;
     state.displayFilters = {
+      ...createDefaultDisplayFilters(),
       status: state.panelFilters.status,
       artistId: state.panelFilters.artistId,
       labelId: state.panelFilters.labelId,
       listId: state.panelFilters.listId,
-      minRating: state.panelFilters.minRating === '0' && state.panelFilters.includeUnrated ? '' : state.panelFilters.minRating,
+      minRating: isFullRangeWithUnrated ? '' : state.panelFilters.minRating,
+      maxRating: isFullRangeWithUnrated ? '' : state.panelFilters.maxRating,
+      includeUnrated: isFullRangeWithUnrated ? false : state.panelFilters.includeUnrated,
       yearFrom: state.panelFilters.yearFrom,
       yearTo: state.panelFilters.yearTo,
       q: state.panelFilters.q
@@ -1925,7 +1985,7 @@ function bindEvents() {
   });
   $('#showListOnWallBtn').addEventListener('click', () => {
     if (!state.activeListDetail) return;
-    state.displayFilters = { status: 'all', artistId: '', labelId: '', listId: String(state.activeListDetail.list_id), minRating: '', yearFrom: '', yearTo: '', q: '' };
+    state.displayFilters = { ...createDefaultDisplayFilters(), listId: String(state.activeListDetail.list_id) };
     setView('display', { preserveDisplayFilters: true });
   });
   $('#addAlbumToListForm').addEventListener('submit', async e => {
@@ -1977,7 +2037,7 @@ function bindEvents() {
       await collectionApi.upsert(album.album_id, { status, rating, review });
       $('#albumDialog').close();
       toast('收藏已保存（已触发 set_collection 与 JSONB 审计记录）');
-      await Promise.all([refreshStats(), renderCurrentView()]);
+      await Promise.all([checkDbStatus(), refreshStats(), renderCurrentView()]);
     } catch (error) {
       $('#recordError').textContent = error.message;
       $('#recordError').hidden = false;
@@ -1991,7 +2051,7 @@ function bindEvents() {
       await collectionApi.remove(album.album_id);
       $('#albumDialog').close();
       toast('已移出个人收藏（已记录 DELETE 审计，共享专辑保留）');
-      await Promise.all([refreshStats(), renderCurrentView()]);
+      await Promise.all([checkDbStatus(), refreshStats(), renderCurrentView()]);
     } catch (error) {
       $('#recordError').textContent = error.message;
       $('#recordError').hidden = false;
@@ -2007,6 +2067,7 @@ function bindEvents() {
       await listApi.addItem(listId, album.album_id);
       toast('已加入专题清单');
       await openAlbumModal(album.album_id, 'collection');
+      await Promise.all([refreshStats(), renderCurrentView()]);
     } catch (error) { toast(error.message); }
   });
 
@@ -2024,7 +2085,7 @@ function bindEvents() {
       });
       toast('专辑基本资料已更新');
       await openAlbumModal(album.album_id, 'manage');
-      renderCurrentView();
+      await Promise.all([refreshStats(), renderCurrentView()]);
     } catch (error) { toast(error.message); }
   });
 
@@ -2036,7 +2097,7 @@ function bindEvents() {
       await albumApi.remove(album.album_id);
       $('#albumDialog').close();
       toast('本地专辑已删除（级联清理了关联曲目与艺人联系）');
-      await renderCurrentView();
+      await Promise.all([checkDbStatus(), refreshStats(), renderCurrentView()]);
     } catch (error) { toast(error.message); }
   });
 
@@ -2052,7 +2113,7 @@ function bindEvents() {
       $('#addAlbumArtistName').value = '';
       toast('已关联艺人');
       await openAlbumModal(album.album_id, 'manage');
-      renderCurrentView();
+      await Promise.all([refreshStats(), renderCurrentView()]);
     } catch (error) { toast(error.message); }
   });
 
@@ -2068,7 +2129,7 @@ function bindEvents() {
       $('#addAlbumLabelName').value = '';
       toast('已关联唱片公司');
       await openAlbumModal(album.album_id, 'manage');
-      renderCurrentView();
+      await Promise.all([refreshStats(), renderCurrentView()]);
     } catch (error) { toast(error.message); }
   });
 
@@ -2093,7 +2154,7 @@ function bindEvents() {
       await albumApi.addTrack(album.album_id, payload);
       toast('已添加曲目至 album_song');
       await openAlbumModal(album.album_id, 'manage');
-      renderCurrentView();
+      await renderCurrentView();
     } catch (error) { toast(error.message); }
   });
 
@@ -2157,7 +2218,7 @@ function bindEvents() {
         $('#entityDialog').close();
         toast(modal.existing ? '专题清单已更新' : '专题清单已创建');
       }
-      await Promise.all([refreshStats(), renderCurrentView()]);
+      await Promise.all([checkDbStatus(), refreshStats(), renderCurrentView()]);
     } catch (error) {
       $('#entityFormError').textContent = error.message;
       $('#entityFormError').hidden = false;
@@ -2277,7 +2338,8 @@ function bindEvents() {
       if (!state.user) { openAuthModal('login'); toast('请先登录账号'); return; }
       const parsed = JSON.parse(await file.text());
       const res = await dbApi.importBackup(parsed);
-      toast(`已事务导入 ${res.importedCollections} 条收藏（新增 ${res.importedAlbums} 张专辑）`);
+      const listHint = res.importedLists ? `、${res.importedLists} 个专题清单` : '';
+      toast(`已事务导入 ${res.importedCollections} 条收藏（新增 ${res.importedAlbums} 张专辑${listHint}）`);
       await Promise.all([openSettingsModal(), refreshStats(), renderCurrentView()]);
     } catch (error) {
       toast('导入失败：' + error.message);

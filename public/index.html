@@ -486,7 +486,7 @@
     </div>
     <div class="settings-block">
       <h3>JSON 备份导入 / 导出（事务原子写入 PostgreSQL）</h3>
-      <p>支持将旧版 <code>backups/album-wall.json</code>（170 张真实收藏唱片）在单个事务内规范化拆分并导入当前登录用户的 PostgreSQL 关系表（<code>artist</code> / <code>album</code> / <code>album_artist</code> / <code>collection_record</code>）。</p>
+      <p>支持将旧版 <code>backups/album-wall.json</code>（170 张真实收藏唱片）或本系统导出的 v2 JSON 备份（含个人收藏与专题清单）在单个事务内规范化拆分并导入当前登录用户的 PostgreSQL 关系表。</p>
       <div class="button-row wrap-row">
         <button class="primary small-btn" id="importBuiltinBtn">一键导入内置 170 张唱片备份</button>
         <button class="secondary small-btn" id="importBtn">导入本地 JSON 备份</button>
