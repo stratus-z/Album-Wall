@@ -372,16 +372,27 @@ body { background: var(--paper); }
 .empty { border-radius: 4px; }
 
 @media (min-width: 721px) {
-  .sidebar { width: 210px; padding: 22px 14px; align-items: stretch; }
-  .main { width: calc(100% - 210px); }
-  .brand { margin: 0 6px 24px; }
-  .nav { gap: 4px; }
+  .app { align-items: flex-start; }
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    height: 100dvh;
+    width: 210px;
+    flex: 0 0 210px;
+    padding: 22px 14px;
+    align-items: stretch;
+    overflow-y: auto;
+  }
+  .main { width: calc(100% - 210px); min-width: 0; }
+  .brand { margin: 0 6px 24px; flex-shrink: 0; }
+  .nav { gap: 4px; flex-shrink: 0; }
   .nav button { padding: 9px 11px; justify-content: flex-start; gap: 10px; font-size: 13px; }
   .nav-symbol { font-size: 17px; width: 20px; }
-  .sidebar-bottom { display: block; }
+  .sidebar-bottom { display: block; flex-shrink: 0; }
   .sidebar-note, .profile { display: flex; }
   .sidebar-note { display: block; padding: 14px 8px; font-size: 11px; line-height: 1.6; }
-  .nav-caption { display: block; margin: 0 8px 12px; }
+  .nav-caption { display: block; margin: 0 8px 12px; flex-shrink: 0; }
 }
 
 /* PostgreSQL Relational App Extensions */
