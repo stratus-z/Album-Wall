@@ -566,4 +566,14 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   );
   const planText = explainRows.map(r => r['QUERY PLAN']).join('\n');
   assert.match(planText, /Execution Time:/);
+
+  // 14. Re-run 05_check.sql AFTER heavy real-world mutations (must stay self-contained & leave zero residue)
+  const postMutationCheck = await runSqlScriptFile(resolve(sqlDir, '05_check.sql'), instance.config);
+  const postCheckOutput = postMutationCheck
+    .flatMap(r => Array.isArray(r.rows) ? r.rows : [])
+    .find(row => row && typeof row === 'object' && 'check_result' in row);
+  assert.ok(postCheckOutput, '05_check.sql must pass even after arbitrary normal operations');
+  assert.match(postCheckOutput.check_result, /ALL CHECKS PASSED/);
+  const leftoverChk = await db.queryOne(`SELECT COUNT(*)::int AS c FROM app_user WHERE username LIKE '__chk_%'`);
+  assert.equal(leftoverChk.c, 0, '05_check.sql must roll back all temporary fixtures');
 });
