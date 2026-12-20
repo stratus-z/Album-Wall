@@ -804,13 +804,43 @@ async function findOrCreateArtistInTx(tx, artistInput) {
       'SELECT artist_id FROM artist WHERE external_source = $1 AND external_id = $2',
       [extSource, extId]
     );
-    if (found) return found.artist_id;
+    if (found) {
+      if (localName || sortName || country) {
+        await tx.execute(
+          `UPDATE artist
+           SET local_name = COALESCE(local_name, $1::varchar),
+               sort_name = COALESCE(sort_name, $2::varchar),
+               country = COALESCE(country, $3::char(2))
+           WHERE artist_id = $4
+             AND ((local_name IS NULL AND $1::varchar IS NOT NULL)
+               OR (sort_name IS NULL AND $2::varchar IS NOT NULL)
+               OR (country IS NULL AND $3::char(2) IS NOT NULL))`,
+          [localName, sortName, country, found.artist_id]
+        );
+      }
+      return found.artist_id;
+    }
   } else {
     const foundByName = await tx.queryOne(
       'SELECT artist_id FROM artist WHERE primary_name = $1 AND external_source IS NULL LIMIT 1',
       [primaryName]
     );
-    if (foundByName) return foundByName.artist_id;
+    if (foundByName) {
+      if (localName || sortName || country) {
+        await tx.execute(
+          `UPDATE artist
+           SET local_name = COALESCE(local_name, $1::varchar),
+               sort_name = COALESCE(sort_name, $2::varchar),
+               country = COALESCE(country, $3::char(2))
+           WHERE artist_id = $4
+             AND ((local_name IS NULL AND $1::varchar IS NOT NULL)
+               OR (sort_name IS NULL AND $2::varchar IS NOT NULL)
+               OR (country IS NULL AND $3::char(2) IS NOT NULL))`,
+          [localName, sortName, country, foundByName.artist_id]
+        );
+      }
+      return foundByName.artist_id;
+    }
   }
 
   const created = await tx.queryOne(
@@ -836,13 +866,39 @@ async function findOrCreateLabelInTx(tx, labelInput) {
       'SELECT label_id FROM record_label WHERE external_source = $1 AND external_id = $2',
       [extSource, extId]
     );
-    if (found) return found.label_id;
+    if (found) {
+      if (country || website) {
+        await tx.execute(
+          `UPDATE record_label
+           SET country = COALESCE(country, $1::char(2)),
+               website = COALESCE(website, $2::text)
+           WHERE label_id = $3
+             AND ((country IS NULL AND $1::char(2) IS NOT NULL)
+               OR (website IS NULL AND $2::text IS NOT NULL))`,
+          [country, website, found.label_id]
+        );
+      }
+      return found.label_id;
+    }
   } else {
     const foundByName = await tx.queryOne(
       'SELECT label_id FROM record_label WHERE name = $1 LIMIT 1',
       [name]
     );
-    if (foundByName) return foundByName.label_id;
+    if (foundByName) {
+      if (country || website) {
+        await tx.execute(
+          `UPDATE record_label
+           SET country = COALESCE(country, $1::char(2)),
+               website = COALESCE(website, $2::text)
+           WHERE label_id = $3
+             AND ((country IS NULL AND $1::char(2) IS NOT NULL)
+               OR (website IS NULL AND $2::text IS NOT NULL))`,
+          [country, website, foundByName.label_id]
+        );
+      }
+      return foundByName.label_id;
+    }
   }
 
   const created = await tx.queryOne(
@@ -962,7 +1018,7 @@ export async function importAlbumAtomic(db, userId, payload, collectionIntent = 
           const posKey = `${discNo}:${trackNo}`;
           if (seenPositions.has(posKey)) continue;
           seenPositions.add(posKey);
-          const durationSec = Number.isFinite(Number(track.duration_sec)) && Number(track.duration_sec) >= 0
+          const durationSec = track.duration_sec !== null && track.duration_sec !== undefined && Number.isFinite(Number(track.duration_sec)) && Number(track.duration_sec) >= 0
             ? Math.round(Number(track.duration_sec))
             : null;
           const songId = await findOrCreateSongInTx(tx, track);
@@ -1300,8 +1356,7 @@ export async function getUserStatsAndRankings(db, userId) {
          JOIN artist ar ON ar.artist_id = p.artist_id
          WHERE c.user_id = $1
          GROUP BY ar.artist_id, ar.primary_name
-         ORDER BY albums DESC, average DESC NULLS LAST, ar.primary_name ASC
-         LIMIT 50`,
+         ORDER BY albums DESC, average DESC NULLS LAST, ar.primary_name ASC`,
         [uid]
       ),
       db.query(
@@ -1320,8 +1375,7 @@ export async function getUserStatsAndRankings(db, userId) {
          JOIN record_label rl ON rl.label_id = ld.label_id
          WHERE c.user_id = $1
          GROUP BY rl.label_id, rl.name
-         ORDER BY albums DESC, average DESC NULLS LAST, rl.name ASC
-         LIMIT 30`,
+         ORDER BY albums DESC, average DESC NULLS LAST, rl.name ASC`,
         [uid]
       ),
       listUserAlbumLists(db, uid),
@@ -1552,6 +1606,8 @@ export async function importJsonBackupToDb(db, userId, backupJson) {
           const artistId = await findOrCreateArtistInTx(tx, {
             primary_name: ar.name,
             local_name: Array.isArray(ar.aliases) ? ar.aliases.find(alias => alias && alias !== ar.name) : null,
+            sort_name: ar.sortName ?? ar.sort_name ?? null,
+            country: ar.country ?? null,
             external_source: arExtSource,
             external_id: arExtId
           });
@@ -1559,6 +1615,45 @@ export async function importJsonBackupToDb(db, userId, backupJson) {
             'INSERT INTO album_artist (album_id, artist_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
             [albumId, artistId, 'primary']
           );
+        }
+
+        if (Array.isArray(a.labels) && a.labels.length) {
+          for (const lb of a.labels) {
+            if (!lb?.name) continue;
+            const labelId = await findOrCreateLabelInTx(tx, lb);
+            const labelRole = cleanStr(lb.label_role, 40) || 'release';
+            await tx.execute(
+              'INSERT INTO album_label (album_id, label_id, label_role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+              [albumId, labelId, labelRole]
+            );
+          }
+        }
+
+        if (Array.isArray(a.tracks) && a.tracks.length) {
+          const existingTracks = await tx.queryOne(
+            'SELECT COUNT(*)::int AS cnt FROM album_song WHERE album_id = $1',
+            [albumId]
+          );
+          if ((existingTracks?.cnt || 0) === 0) {
+            const seenPositions = new Set();
+            for (let idx = 0; idx < a.tracks.length; idx++) {
+              const track = a.tracks[idx];
+              if (!track?.title) continue;
+              const discNo = Number.isInteger(Number(track.disc_no)) && Number(track.disc_no) > 0 ? Number(track.disc_no) : 1;
+              const trackNo = Number.isInteger(Number(track.track_no)) && Number(track.track_no) > 0 ? Number(track.track_no) : (idx + 1);
+              const posKey = `${discNo}:${trackNo}`;
+              if (seenPositions.has(posKey)) continue;
+              seenPositions.add(posKey);
+              const durationSec = track.duration_sec !== null && track.duration_sec !== undefined && Number.isFinite(Number(track.duration_sec)) && Number(track.duration_sec) >= 0
+                ? Math.round(Number(track.duration_sec))
+                : null;
+              const songId = await findOrCreateSongInTx(tx, track);
+              await tx.execute(
+                'INSERT INTO album_song (album_id, song_id, disc_no, track_no, duration_sec) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING',
+                [albumId, songId, discNo, trackNo, durationSec]
+              );
+            }
+          }
         }
 
         const status = normalizeCollectionStatus(rec.status || 'wish');

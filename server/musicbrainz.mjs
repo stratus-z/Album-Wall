@@ -96,7 +96,7 @@ export function createMusicBrainz({
   intervalMs = 1100,
   ttlMs = 300000,
   maxCache = 200,
-  userAgent = process.env.MUSICBRAINZ_USER_AGENT || 'AlbumWall/0.9.0 (personal music library)'
+  userAgent = process.env.MUSICBRAINZ_USER_AGENT || 'AlbumWall/2.0.0 ( https://github.com/istinaa/Album-Wall )'
 } = {}) {
   const cache = new Map();
   const shared = createSharedTasks();

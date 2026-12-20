@@ -57,20 +57,20 @@ export function mapPgError(error) {
   if (code === '23503') {
     const isDeleteRestrict = detail.includes('is still referenced') || message.includes('update or delete on table');
     if (isDeleteRestrict) {
-      if (constraint.includes('collection_record_album_id')) return new ApiError(409, '该专辑已被用户收藏引用（外键 RESTRICT 保护），无法删除');
-      if (constraint.includes('album_list_item_album_id')) return new ApiError(409, '该专辑已被专题清单引用（外键 RESTRICT 保护），无法删除');
-      if (constraint.includes('album_artist_artist_id')) return new ApiError(409, '该艺人仍关联有专辑资料（外键 RESTRICT 保护），无法删除');
-      if (constraint.includes('album_label_label_id')) return new ApiError(409, '该唱片公司仍关联有专辑资料（外键 RESTRICT 保护），无法删除');
-      if (constraint.includes('album_song_song_id')) return new ApiError(409, '该歌曲仍被专辑曲目表收录（外键 RESTRICT 保护），无法删除');
-      return new ApiError(409, '该记录仍被其他业务数据引用（外键 RESTRICT 保护），无法直接删除');
+      if (constraint.includes('collection_record_album_id')) return new ApiError(409, '该专辑已被用户收藏，无法直接删除');
+      if (constraint.includes('album_list_item_album_id')) return new ApiError(409, '该专辑已被专题清单收录，无法直接删除');
+      if (constraint.includes('album_artist_artist_id')) return new ApiError(409, '该艺人仍关联有专辑，无法直接删除');
+      if (constraint.includes('album_label_label_id')) return new ApiError(409, '该唱片公司仍关联有专辑，无法直接删除');
+      if (constraint.includes('album_song_song_id')) return new ApiError(409, '该歌曲仍被专辑曲目表收录，无法直接删除');
+      return new ApiError(409, '该记录仍被其他数据引用，无法直接删除');
     }
-    return new ApiError(404, '关联的目标记录不存在（外键校验失败）');
+    return new ApiError(404, '关联的目标记录不存在');
   }
 
   // CHECK constraint violations
   if (code === '23514') {
     if (constraint.includes('collection_status_consistency')) {
-      return new ApiError(400, '收藏状态约束冲突：想听（wish）状态不可评分且听过时间必须为空，听过状态必须有听过时间');
+      return new ApiError(400, '想听状态暂不支持评分，请先标记为听过');
     }
     if (constraint.includes('chk_cr_rating_range')) {
       return new ApiError(400, '评分必须在 0.0 至 10.0 之间且以 0.5 为步进');

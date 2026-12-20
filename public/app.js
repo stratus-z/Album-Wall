@@ -27,6 +27,22 @@ function formatDuration(sec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function formatAlbumType(type) {
+  return { album: '录音室专辑', ep: '迷你专辑', single: '单曲', compilation: '精选/合辑', other: '其他' }[type] || type || '录音室专辑';
+}
+
+function formatArtistRole(role) {
+  return { primary: '主要艺人', featured: '客串', producer: '制作人' }[role] || role || '主要艺人';
+}
+
+function formatLabelRole(role) {
+  return { release: '发行', production: '制作' }[role] || role || '发行';
+}
+
+function formatSourceLabel(src) {
+  return { musicbrainz: 'MusicBrainz', apple: 'Apple Music', local: '本地' }[src] || src || '本地';
+}
+
 function toast(message) {
   const el = $('#toast');
   el.textContent = message;
@@ -123,6 +139,7 @@ const state = {
   discoveryQuery: '',
   search: createDefaultSearchState(),
   requestId: 0,
+  renderSeq: 0,
   controller: null,
   // Interactive state
   quickRatingAlbumId: null,
@@ -370,7 +387,7 @@ function externalAlbumCard(album, index) {
     <article class="album-card">
       <button class="cover-wrap cover-button" data-ext-import="${index}" data-ext-status="" aria-label="导入 ${esc(album.title)}">
         <img class="cover" src="${esc(PLACEHOLDER)}" data-cover="${esc(coverSrc)}" alt="${esc(album.title)} 封面" loading="lazy">
-        <span class="quick">事务导入至本地 PostgreSQL</span>
+        <span class="quick">导入到曲库</span>
       </button>
       <div class="album-title" title="${esc(album.title)}">${esc(album.title)}</div>
       <div class="album-artist" title="${esc(album.artist)}">${esc(album.artist)}</div>
@@ -467,7 +484,7 @@ async function quickMarkDbAlbum(albumId, status) {
     const review = existing?.review ?? null;
     await collectionApi.upsert(albumId, { status, rating, review });
     state.quickRatingAlbumId = status === 'listened' ? albumId : null;
-    toast(status === 'wish' ? '已标记为想听（已清空评分与听过时间）' : '已标记为听过（触发器已自动记录听过时间）');
+    toast(status === 'wish' ? '已标记为想听' : '已标记为听过');
     await Promise.all([refreshStats(), renderCurrentView()]);
   } catch (error) {
     toast('操作失败：' + error.message);
@@ -491,14 +508,14 @@ async function importExternalResult(index, desiredStatus) {
   if (!state.user) { openAuthModal(); toast('请先登录账号后再导入专辑至本地数据库'); return; }
   const album = state.search.items[index];
   if (!album) return;
-  toast(`正在拉取《${album.title}》曲目与厂牌并执行事务导入…`);
+  toast(`正在获取《${album.title}》信息并导入…`);
   try {
     const collectionIntent = desiredStatus ? { status: desiredStatus, rating: null, review: null } : null;
     const res = await albumApi.importExternal(album, collectionIntent, true);
     const trackCount = res.album.tracks?.length || 0;
     const labelCount = res.album.labels?.length || 0;
     toast(
-      `${res.imported ? '已事务导入' : '本地已存在，已复用'}《${res.album.title}》（${trackCount} 首曲目 · ${labelCount} 家厂牌）` +
+      `${res.imported ? '已导入' : '曲库中已存在'}《${res.album.title}》（${trackCount} 首曲目 · ${labelCount} 家唱片公司）` +
       (desiredStatus ? ` · 已加入${desiredStatus === 'wish' ? '想听' : '听过'}` : '')
     );
     await Promise.all([refreshStats(), checkDbStatus()]);
@@ -508,7 +525,7 @@ async function importExternalResult(index, desiredStatus) {
       state.quickRatingAlbumId = res.album.album_id;
     }
   } catch (error) {
-    toast('导入失败（事务已回滚）：' + error.message);
+    toast('导入失败：' + error.message);
   }
 }
 
@@ -517,28 +534,34 @@ async function importExternalResult(index, desiredStatus) {
 // ============================================================================
 
 async function renderWelcome() {
+  const seq = ++state.renderSeq;
   await refreshStats();
+  if (seq !== state.renderSeq) return;
   let albums = [];
   if (state.user) {
     try {
       const res = await collectionApi.list({ sort: 'rating' });
+      if (seq !== state.renderSeq) return;
       state.collections = res.items || [];
       albums = state.collections;
     } catch { albums = []; }
   } else {
     try {
       const res = await albumApi.list({ limit: 40 });
+      if (seq !== state.renderSeq) return;
       albums = res.items || [];
     } catch { albums = []; }
   }
+  if (seq !== state.renderSeq) return;
   welcomeWall.setAlbums(albums);
   $('#welcomeCaption').textContent = state.user
     ? `${state.user.username} 的收藏 · ${albums.length} 张唱片`
-    : (albums.length ? `共享曲库预览 · ${albums.length} 张本地专辑` : '登录后开始收集唱片');
+    : (albums.length ? `本地曲库预览 · ${albums.length} 张专辑` : '登录后开始收集唱片');
   welcomeWall.show(albums.length > 0);
 }
 
 async function renderLibrary() {
+  const seq = ++state.renderSeq;
   if (!state.user) {
     $('#loginGate').hidden = false;
     $('#librarySection').hidden = true;
@@ -547,6 +570,7 @@ async function renderLibrary() {
   $('#loginGate').hidden = true;
   $('#librarySection').hidden = false;
   await refreshStats();
+  if (seq !== state.renderSeq) return;
 
   // Sync filter inputs
   $$('#filterRow [data-status]').forEach(btn => {
@@ -561,6 +585,7 @@ async function renderLibrary() {
 
   try {
     const res = await collectionApi.list(state.filters);
+    if (seq !== state.renderSeq) return;
     state.collections = res.items || [];
     $('#resultCount').textContent = `${state.collections.length} 张`;
     $('#pagination').hidden = true;
@@ -568,9 +593,8 @@ async function renderLibrary() {
       $('#albumGrid').innerHTML = `
         <div class="empty onboarding">
           <img src="${esc(PLACEHOLDER)}" alt="" class="empty-record">
-          <div class="eyebrow">SIDE A / EMPTY COLLECTION</div>
-          <h2>你的 PostgreSQL 唱片墙还没有收藏</h2>
-          <p>可以去“发现与导入”搜索并事务导入真实专辑（含曲目与厂牌），或点击右上角“数据库与备份”一键导入 170 张演示唱片。</p>
+          <h2>还没有收藏唱片</h2>
+          <p>去“发现与导入”搜索喜爱的唱片，或点击右上角“数据库与备份”导入备份。</p>
           <div class="button-row center-row">
             <button class="primary" data-discover>发现并导入唱片 ↗</button>
           </div>
@@ -582,6 +606,7 @@ async function renderLibrary() {
     }
     bindGrid();
   } catch (error) {
+    if (seq !== state.renderSeq) return;
     $('#albumGrid').innerHTML = `<div class="empty"><h2>查询失败</h2><p>${esc(error.message)}</p></div>`;
   }
 }
@@ -592,27 +617,30 @@ function hasActiveCollectionFilters() {
 }
 
 async function renderDiscover() {
+  const seq = ++state.renderSeq;
   $('#loginGate').hidden = true;
   $('#librarySection').hidden = false;
   $$('[data-discover-mode]').forEach(btn => btn.classList.toggle('active', btn.dataset.discoverMode === state.discoverMode));
-  $('#sectionTitle').firstChild.textContent = state.discoverMode === 'local' ? '共享本地曲库 ' : '外部检索结果 ';
+  $('#sectionTitle').firstChild.textContent = state.discoverMode === 'local' ? '本地曲库 ' : '在线检索结果 ';
 
   if (state.discoverMode === 'local') {
     $('#searchField').hidden = true;
     $('#searchKind').hidden = true;
     $('#searchBtn').hidden = true;
-    $('#searchInput').placeholder = '搜索本地 PostgreSQL 专辑、艺人或厂牌…';
+    $('#searchInput').placeholder = '搜索本地专辑、艺人或唱片公司…';
     $('#pagination').hidden = true;
-    $('#libraryCaption').textContent = 'SHARED POSTGRESQL CATALOG (ALBUM TABLE)';
+    $('#libraryCaption').textContent = '';
     try {
-      const res = await albumApi.list({ q: $('#searchInput').value.trim(), limit: 200 });
+      const res = await albumApi.list({ q: $('#searchInput').value.trim(), limit: 500 });
+      if (seq !== state.renderSeq) return;
       state.localAlbums = res.items || [];
       $('#resultCount').textContent = `${state.localAlbums.length} 张本地专辑`;
       $('#albumGrid').innerHTML = state.localAlbums.length
         ? state.localAlbums.map(item => dbAlbumCard(item)).join('')
-        : '<div class="empty"><h2>本地曲库暂无匹配的专辑</h2><p>可切换到“外部音乐源检索”导入专辑，或点击“手动录入专辑”。</p></div>';
+        : '<div class="empty"><h2>本地曲库暂无匹配的专辑</h2><p>可切换到“在线检索导入”搜索专辑，或点击“手动录入专辑”。</p></div>';
       bindGrid();
     } catch (error) {
+      if (seq !== state.renderSeq) return;
       $('#albumGrid').innerHTML = `<div class="empty"><h2>本地曲库加载失败</h2><p>${esc(error.message)}</p></div>`;
     }
     return;
@@ -622,20 +650,19 @@ async function renderDiscover() {
   $('#searchField').hidden = false;
   $('#searchKind').hidden = false;
   $('#searchBtn').hidden = false;
-  $('#searchInput').placeholder = '搜索外部专辑或艺人（导入时自动获取曲目与厂牌），如：王菲、In Rainbows';
-  $('#libraryCaption').textContent = 'MUSICBRAINZ + APPLE MUSIC -> POSTGRESQL TRANSACTION';
+  $('#searchInput').placeholder = '搜索专辑或艺人，如：王菲、In Rainbows';
+  $('#libraryCaption').textContent = '';
 
   const result = state.search;
-  $('#resultCount').textContent = result.phase === 'idle' ? 'MusicBrainz + Apple Music 公开目录' : `${result.total} 个结果`;
+  $('#resultCount').textContent = result.phase === 'idle' ? 'MusicBrainz / Apple Music' : `${result.total} 个结果`;
   $('#pagination').hidden = result.phase !== 'ready' || result.nextOffset >= Math.min(result.total, 10000);
   $('#searchBtn').textContent = result.phase === 'loading' ? '搜索中…' : '搜索';
 
   if (result.phase === 'idle') {
     $('#albumGrid').innerHTML = `
       <div class="empty discovery-empty">
-        <div class="eyebrow">EXTERNAL SEARCH & ATOMIC POSTGRESQL IMPORT</div>
-        <h2>检索公开唱片库，事务导入本地 PostgreSQL</h2>
-        <p>选中任意专辑后，后端将在单事务内自动落库艺人、唱片公司、专辑、曲目作品与关联表；若任一步骤失败则整体回滚。</p>
+        <h2>搜索并导入唱片</h2>
+        <p>从 MusicBrainz 与 Apple Music 检索专辑，一键导入曲目与唱片公司信息。</p>
         <div class="suggestions">
           ${['Radiohead', '王菲', 'Miles Davis', '万能青年旅店', '坂本龍一'].map(n => `<button class="filter" data-suggestion="${esc(n)}">${esc(n)} ↗</button>`).join('')}
         </div>
@@ -703,6 +730,7 @@ async function runExternalSearch(loadMore = false) {
 // ============================================================================
 
 async function renderListsView() {
+  const seq = ++state.renderSeq;
   if (!state.user) {
     $('#loginGate').hidden = false;
     $('#listsSection').hidden = true;
@@ -711,15 +739,17 @@ async function renderListsView() {
   $('#loginGate').hidden = true;
   $('#listsSection').hidden = false;
   await refreshStats();
+  if (seq !== state.renderSeq) return;
 
   try {
-    const [listsRes, albumsRes] = await Promise.all([listApi.list(), albumApi.list({ limit: 300 })]);
+    const [listsRes, albumsRes] = await Promise.all([listApi.list(), albumApi.list({ limit: 500 })]);
+    if (seq !== state.renderSeq) return;
     state.lists = listsRes.items || [];
     state.localAlbums = albumsRes.items || [];
     $('#listsTotalCount').textContent = `${state.lists.length} 个`;
 
     if (!state.lists.length) {
-      $('#listsIndex').innerHTML = '<div class="empty"><p>还没有专题清单，点击“新建清单”创建你的第一个清单（支持空清单）。</p></div>';
+      $('#listsIndex').innerHTML = '<div class="empty"><p>还没有专题清单，点击“新建清单”创建你的第一个清单。</p></div>';
       state.activeListId = null;
       state.activeListDetail = null;
       $('#listDetailEmpty').hidden = false;
@@ -746,6 +776,7 @@ async function renderListsView() {
     );
 
     const detailRes = await listApi.get(state.activeListId);
+    if (seq !== state.renderSeq) return;
     const detail = detailRes.list;
     state.activeListDetail = detail;
 
@@ -757,11 +788,13 @@ async function renderListsView() {
     const existingIds = new Set(detail.items.map(i => i.album_id));
     const availableAlbums = state.localAlbums.filter(a => !existingIds.has(a.album_id));
     $('#addAlbumToListSelect').innerHTML = availableAlbums.length
-      ? availableAlbums.map(a => `<option value="${a.album_id}">${esc(a.title)} — ${esc(a.artist_names || '未知艺人')}${a.my_status ? '' : '（本地未收藏）'}</option>`).join('')
+      ? availableAlbums.map(a => `<option value="${a.album_id}">${esc(a.title)} — ${esc(a.artist_names || '未知艺人')}${a.my_status ? '' : '（未收藏）'}</option>`).join('')
       : '<option value="">全部本地专辑均已在此清单中</option>';
+    $('#addAlbumToListSelect').disabled = !availableAlbums.length;
+    $('#addAlbumToListForm button[type="submit"]').disabled = !availableAlbums.length;
 
     if (!detail.items.length) {
-      $('#listItemsContainer').innerHTML = '<div class="empty"><p>当前为空清单（E6 独立生命周期验证）。你可以从上方下拉框添加任意本地专辑（包括未收藏的专辑）。</p></div>';
+      $('#listItemsContainer').innerHTML = '<div class="empty"><p>清单暂无专辑，可从上方选择专辑加入。</p></div>';
     } else {
       $('#listItemsContainer').innerHTML = detail.items.map((item, idx) => `
         <div class="list-item-row">
@@ -776,8 +809,8 @@ async function renderListsView() {
             }</span>
           </div>
           <div class="list-item-actions">
-            <button class="secondary small-btn" data-swap-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="与上一项原子交换顺序">↑</button>
-            <button class="secondary small-btn" data-swap-down="${idx}" ${idx === detail.items.length - 1 ? 'disabled' : ''} title="与下一项原子交换顺序">↓</button>
+            <button class="secondary small-btn" data-swap-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
+            <button class="secondary small-btn" data-swap-down="${idx}" ${idx === detail.items.length - 1 ? 'disabled' : ''} title="下移">↓</button>
             <button class="secondary small-btn danger-outline" data-remove-from-list="${item.album_id}" title="移出清单">移除</button>
           </div>
         </div>
@@ -794,7 +827,7 @@ async function renderListsView() {
           if (i <= 0) return;
           try {
             await listApi.swap(detail.list_id, items[i - 1].album_id, items[i].album_id);
-            toast('已通过存储过程 swap_list_items（DEFERRABLE 延迟约束）原子交换顺序');
+            toast('已调整清单顺序');
             renderListsView();
           } catch (error) { toast(error.message); }
         })
@@ -806,7 +839,7 @@ async function renderListsView() {
           if (i >= items.length - 1) return;
           try {
             await listApi.swap(detail.list_id, items[i].album_id, items[i + 1].album_id);
-            toast('已通过存储过程 swap_list_items（DEFERRABLE 延迟约束）原子交换顺序');
+            toast('已调整清单顺序');
             renderListsView();
           } catch (error) { toast(error.message); }
         })
@@ -815,7 +848,7 @@ async function renderListsView() {
         btn.addEventListener('click', async () => {
           try {
             await listApi.removeItem(detail.list_id, Number(btn.dataset.removeFromList));
-            toast('已从专题清单移除（未删除本地专辑与个人收藏）');
+            toast('已从清单移除');
             renderListsView();
           } catch (error) { toast(error.message); }
         })
@@ -831,19 +864,28 @@ async function renderListsView() {
 // ============================================================================
 
 async function renderCatalogView() {
+  const seq = ++state.renderSeq;
   $('#loginGate').hidden = true;
   $('#catalogSection').hidden = false;
   $$('[data-catalog-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.catalogTab === state.catalogTab));
   const tab = state.catalogTab;
   const q = state.catalogQuery;
   const sort = state.catalogSort[tab] || { by: 'id', dir: 'desc' };
-  const createLabels = { albums: '＋ 新增专辑', artists: '＋ 新增艺人', labels: '＋ 新增唱片公司', songs: '＋ 新增歌曲作品' };
+  const createLabels = { albums: '＋ 新增专辑', artists: '＋ 新增艺人', labels: '＋ 新增唱片公司', songs: '＋ 新增歌曲' };
   $('#catalogCreateBtn').textContent = createLabels[tab];
+  const updateCountHint = (shown, total) => {
+    const el = $('#catalogCountHint');
+    if (!el) return;
+    if (total > shown) el.textContent = `显示前 ${shown} / ${total} 条（可搜索或点击表头排序查看全部）`;
+    else el.textContent = `共 ${shown} 条`;
+  };
 
   try {
     if (tab === 'albums') {
-      const res = await albumApi.list({ q, limit: 300, sortBy: sort.by, sortDir: sort.dir });
+      const res = await albumApi.list({ q, limit: 500, sortBy: sort.by, sortDir: sort.dir });
+      if (seq !== state.renderSeq) return;
       state.catalogItems = res.items || [];
+      updateCountHint(state.catalogItems.length, res.total ?? state.catalogItems.length);
       $('#catalogTableWrap').innerHTML = renderTable(
         [
           { label: 'ID', sortKey: 'id', defaultDir: 'desc' },
@@ -859,12 +901,12 @@ async function renderCatalogView() {
         state.catalogItems.map(a => [
           a.album_id,
           `<strong>${esc(a.title)}</strong>`,
-          esc(a.album_type),
+          esc(formatAlbumType(a.album_type)),
           a.first_release_year ?? '—',
           esc(a.artist_names || '—'),
           esc(a.label_names || '—'),
           `${a.track_count || 0} 首`,
-          esc(a.external_source || 'local'),
+          esc(formatSourceLabel(a.external_source || 'local')),
           `<div class="row-actions">
             <button class="secondary small-btn" data-cat-open-album="${a.album_id}">详情 / 维护</button>
             <button class="secondary small-btn danger-outline" data-cat-del-album="${a.album_id}">删除</button>
@@ -880,8 +922,10 @@ async function renderCatalogView() {
         b.addEventListener('click', () => deleteCatalogEntity('album', Number(b.dataset.catDelAlbum)))
       );
     } else if (tab === 'artists') {
-      const res = await artistApi.list({ q, sortBy: sort.by, sortDir: sort.dir });
+      const res = await artistApi.list({ q, limit: 500, sortBy: sort.by, sortDir: sort.dir });
+      if (seq !== state.renderSeq) return;
       state.catalogItems = res.items || [];
+      updateCountHint(state.catalogItems.length, res.total ?? state.catalogItems.length);
       $('#catalogTableWrap').innerHTML = renderTable(
         [
           { label: 'ID', sortKey: 'id', defaultDir: 'desc' },
@@ -910,8 +954,10 @@ async function renderCatalogView() {
       bindCatalogSortHeaders(tab);
       bindCatalogCrudButtons('artist');
     } else if (tab === 'labels') {
-      const res = await labelApi.list({ q, sortBy: sort.by, sortDir: sort.dir });
+      const res = await labelApi.list({ q, limit: 500, sortBy: sort.by, sortDir: sort.dir });
+      if (seq !== state.renderSeq) return;
       state.catalogItems = res.items || [];
+      updateCountHint(state.catalogItems.length, res.total ?? state.catalogItems.length);
       $('#catalogTableWrap').innerHTML = renderTable(
         [
           { label: 'ID', sortKey: 'id', defaultDir: 'desc' },
@@ -939,7 +985,9 @@ async function renderCatalogView() {
       bindCatalogCrudButtons('label');
     } else if (tab === 'songs') {
       const res = await songApi.list({ q, sortBy: sort.by, sortDir: sort.dir });
+      if (seq !== state.renderSeq) return;
       state.catalogItems = res.items || [];
+      updateCountHint(state.catalogItems.length, res.total ?? state.catalogItems.length);
       $('#catalogTableWrap').innerHTML = renderTable(
         [
           { label: 'ID', sortKey: 'id', defaultDir: 'desc' },
@@ -969,6 +1017,7 @@ async function renderCatalogView() {
       bindCatalogCrudButtons('song');
     }
   } catch (error) {
+    if (seq !== state.renderSeq) return;
     $('#catalogTableWrap').innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
   }
 }
@@ -1025,28 +1074,28 @@ async function openRelationModal(kind, id) {
   try {
     if (kind === 'artist') {
       const { artist } = await artistApi.get(id);
-      $('#relationDialogEyebrow').textContent = 'E2 ARTIST · INDEXED REVERSE LOOKUP (idx_album_artist_artist)';
+      $('#relationDialogEyebrow').hidden = true;
       $('#relationDialogTitle').textContent = `${artist.primary_name} · 参与专辑（${artist.albums.length}）`;
       $('#relationDialogMeta').textContent = [
         `艺人 #${artist.artist_id}`,
         artist.local_name ? `本地名：${artist.local_name}` : '',
         artist.country ? `国家/地区：${artist.country}` : '',
-        artist.external_source ? `来源：${artist.external_source}` : '本地录入'
+        artist.external_source ? `来源：${formatSourceLabel(artist.external_source)}` : '本地录入'
       ].filter(Boolean).join(' · ');
       $('#relationDialogBody').innerHTML = renderTable(
         ['专辑 ID', '专辑标题', '类型', '首发年份', '参与角色', '操作'],
         artist.albums.map(a => [
           `#${a.album_id}`,
           `<strong>${esc(a.title)}</strong>`,
-          esc(a.album_type),
+          esc(formatAlbumType(a.album_type)),
           a.first_release_year ?? '—',
-          esc(a.role),
+          esc(formatArtistRole(a.role)),
           `<button type="button" class="secondary small-btn" data-rel-open-album="${a.album_id}">查看专辑</button>`
         ])
       );
     } else if (kind === 'label') {
       const { label } = await labelApi.get(id);
-      $('#relationDialogEyebrow').textContent = 'E4 RECORD_LABEL · INDEXED REVERSE LOOKUP (idx_album_label_label)';
+      $('#relationDialogEyebrow').hidden = true;
       $('#relationDialogTitle').textContent = `${label.name} · 发行/制作专辑（${label.albums.length}）`;
       $('#relationDialogMeta').textContent = [
         `唱片公司 #${label.label_id}`,
@@ -1058,15 +1107,15 @@ async function openRelationModal(kind, id) {
         label.albums.map(a => [
           `#${a.album_id}`,
           `<strong>${esc(a.title)}</strong>`,
-          esc(a.album_type),
+          esc(formatAlbumType(a.album_type)),
           a.first_release_year ?? '—',
-          esc(a.label_role),
+          esc(formatLabelRole(a.label_role)),
           `<button type="button" class="secondary small-btn" data-rel-open-album="${a.album_id}">查看专辑</button>`
         ])
       );
     } else if (kind === 'song') {
       const { song } = await songApi.get(id);
-      $('#relationDialogEyebrow').textContent = 'E5 SONG · INDEXED REVERSE LOOKUP (idx_album_song_song)';
+      $('#relationDialogEyebrow').hidden = true;
       $('#relationDialogTitle').textContent = `《${song.title}》 · 收录专辑位置（${song.appearances.length}）`;
       $('#relationDialogMeta').textContent = [
         `歌曲 #${song.song_id}`,
@@ -1101,7 +1150,7 @@ async function openRelationModal(kind, id) {
 async function deleteCatalogEntity(kind, id) {
   if (!state.user) { openAuthModal(); toast('请先登录后再删除资料'); return; }
   const labelMap = { album: '专辑', artist: '艺人', label: '唱片公司', song: '歌曲作品' };
-  if (!confirm(`确认删除该${labelMap[kind]}（ID=${id}）？\n若仍被外键引用，PostgreSQL RESTRICT 约束将自动拦截删除。`)) return;
+  if (!confirm(`确认删除该${labelMap[kind]}（ID=${id}）？`)) return;
   try {
     if (kind === 'album') await albumApi.remove(id);
     else if (kind === 'artist') await artistApi.remove(id);
@@ -1139,7 +1188,7 @@ function renderRatingChart(buckets) {
   const dots = points.map(([px, py], i) => `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="4" class="chart-dot"><title>${buckets[i].label}：${buckets[i].count} 张</title></circle>`).join('');
   const labels = buckets.map((b, i) => `<text x="${x(i).toFixed(1)}" y="${height - 12}" class="chart-x-label" text-anchor="middle">${b.label}</text>`).join('');
   const total = buckets.reduce((sum, b) => sum + b.count, 0);
-  root.innerHTML = `<div class="chart-head"><div><strong>评分分布（SQL 实时聚合）</strong><span>${total} 张已评分</span></div><span class="chart-legend"><i></i>我的评分</span></div>` +
+  root.innerHTML = `<div class="chart-head"><div><strong>评分分布</strong><span>${total} 张已评分</span></div><span class="chart-legend"><i></i>我的评分</span></div>` +
     `<svg class="rating-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="评分分布曲线图">${grid}<path d="${area}" class="chart-area"></path><path d="${line}" class="chart-line"></path>${dots}${labels}</svg>`;
 }
 
@@ -1164,6 +1213,7 @@ function renderRankingRows(items, metric) {
 }
 
 async function renderRankingsView() {
+  const seq = ++state.renderSeq;
   if (!state.user) {
     $('#loginGate').hidden = false;
     $('#rankingsSection').hidden = true;
@@ -1173,7 +1223,7 @@ async function renderRankingsView() {
   $('#rankingsSection').hidden = false;
 
   const [stats, histRes] = await Promise.all([refreshStats(), collectionApi.history(40)]);
-  if (!stats) return;
+  if (seq !== state.renderSeq || !stats) return;
 
   $('#rankingMetric').value = state.rankingMetric;
   $('#rankingCount').textContent = `${stats.artistRankings.length} 位艺人`;
@@ -1195,7 +1245,7 @@ async function renderRankingsView() {
   state.history = history;
   $('#historyCount').textContent = `${history.length} 条记录`;
   $('#historyTableWrap').innerHTML = renderTable(
-    ['审计 ID', '时间', '操作类型', '专辑', '变更前快照 (old_data)', '变更后快照 (new_data)'],
+    ['编号', '时间', '操作', '专辑', '变更前', '变更后'],
     history.map(h => [
       `#${h.history_id}`,
       esc(h.changed_at),
@@ -1232,6 +1282,7 @@ function updatePanelRangeSummary() {
 }
 
 async function renderFilterPanelView() {
+  const seq = ++state.renderSeq;
   if (!state.user) {
     $('#loginGate').hidden = false;
     $('#filterSection').hidden = true;
@@ -1240,6 +1291,7 @@ async function renderFilterPanelView() {
   $('#loginGate').hidden = true;
   $('#filterSection').hidden = false;
   await refreshStats();
+  if (seq !== state.renderSeq) return;
 
   $('#panelStatusFilter').value = state.panelFilters.status;
   $('#panelYearFrom').value = state.panelFilters.yearFrom;
@@ -1255,6 +1307,7 @@ async function renderFilterPanelView() {
       ...state.panelFilters,
       sort: 'rating'
     });
+    if (seq !== state.renderSeq) return;
     const items = res.items || [];
     state.filteredCollections = items;
     $('#filterResultCount').textContent = `${items.length} 张`;
@@ -1263,11 +1316,13 @@ async function renderFilterPanelView() {
       : '<div class="empty"><h2>没有符合范围的唱片</h2><p>调整评分滑块或勾选“包含未评分唱片”。</p></div>';
     bindGrid($('#filterGrid'));
   } catch (error) {
+    if (seq !== state.renderSeq) return;
     $('#filterGrid').innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
   }
 }
 
 async function renderWallDisplayView() {
+  const seq = ++state.renderSeq;
   if (!state.user) {
     $('#loginGate').hidden = false;
     $('#wallDisplay').hidden = true;
@@ -1276,6 +1331,7 @@ async function renderWallDisplayView() {
   $('#loginGate').hidden = true;
   $('#wallDisplay').hidden = false;
   await refreshStats();
+  if (seq !== state.renderSeq) return;
 
   const f = state.displayFilters;
   $('#wallStatusFilter').value = f.status;
@@ -1286,6 +1342,7 @@ async function renderWallDisplayView() {
 
   try {
     const res = await collectionApi.list(f);
+    if (seq !== state.renderSeq) return;
     const items = res.items || [];
     const totalAll = state.stats?.summary?.total ?? items.length;
     displayWall.setAlbums(items);
@@ -1297,13 +1354,14 @@ async function renderWallDisplayView() {
         ? `${Number(f.minRating).toFixed(1)} 分`
         : `${Number(f.minRating).toFixed(1)}–${Number(f.maxRating).toFixed(1)} 分`;
       $('#wallFilterSummary').textContent =
-        `PostgreSQL 原生 SQL 范围筛选：评分 ${rangeText}（${f.includeUnrated ? '包含未评分唱片' : '仅已评分唱片'}）`;
+        `当前筛选：评分 ${rangeText}（${f.includeUnrated ? '包含未评分唱片' : '仅已评分唱片'}）`;
+      $('#wallFilterSummary').hidden = false;
     } else if (hasMin) {
-      $('#wallFilterSummary').textContent =
-        `PostgreSQL 原生 SQL 筛选：评分 ≥ ${Number(f.minRating).toFixed(1)}（自动排除未评分唱片）`;
+      $('#wallFilterSummary').textContent = `当前筛选：评分 ≥ ${Number(f.minRating).toFixed(1)} 分`;
+      $('#wallFilterSummary').hidden = false;
     } else {
-      $('#wallFilterSummary').textContent =
-        '筛选结果来自 PostgreSQL 原生 SQL 查询，并实时应用于全屏展示与 PNG 导出';
+      $('#wallFilterSummary').textContent = '';
+      $('#wallFilterSummary').hidden = true;
     }
     $('#wallEmpty').hidden = items.length > 0;
     $('#displayCanvas').hidden = !items.length;
@@ -1359,16 +1417,16 @@ async function openAlbumModal(albumId, initialTab = 'collection') {
     // Header
     $('#albumHeading').textContent = album.title;
     $('#detailArtist').textContent = album.artists.length
-      ? album.artists.map(a => `${a.primary_name}（${a.role}）`).join(' / ')
+      ? album.artists.map(a => a.role === 'primary' ? a.primary_name : `${a.primary_name}（${formatArtistRole(a.role)}）`).join(' / ')
       : '未知艺人';
     $('#detailMeta').textContent = [
       `专辑 #${album.album_id}`,
       album.first_release_year || '年份未知',
-      album.album_type,
-      album.external_source || 'local'
+      formatAlbumType(album.album_type),
+      formatSourceLabel(album.external_source || 'local')
     ].join(' · ');
     $('#detailLabels').innerHTML = album.labels.length
-      ? album.labels.map(l => `<span class="badge-pill">${esc(l.name)} · ${esc(l.label_role)}</span>`).join('')
+      ? album.labels.map(l => `<span class="badge-pill">${esc(l.name)}${l.label_role && l.label_role !== 'release' ? ` · ${esc(formatLabelRole(l.label_role))}` : ''}</span>`).join('')
       : '<span class="badge-pill subtle">唱片公司待补充</span>';
     $('#detailDescription').textContent = album.description || '';
     setCoverImage($('#detailCover'), coverUrl(album));
@@ -1413,6 +1471,8 @@ async function openAlbumModal(albumId, initialTab = 'collection') {
       $('#detailListSelect').innerHTML = availableLists.length
         ? availableLists.map(l => `<option value="${l.list_id}">${esc(l.name)}</option>`).join('')
         : '<option value="">无更多可加入的清单</option>';
+      $('#detailListSelect').disabled = !availableLists.length;
+      $('#detailAddToListForm button[type="submit"]').disabled = !availableLists.length;
     }
 
     // Tab 1: Tracklist preview
@@ -1526,38 +1586,38 @@ function openEntityModal(kind, existing = null) {
   $('#entityFormError').hidden = true;
 
   const titles = {
-    album: '手动录入本地逻辑专辑（事务创建）',
-    artist: existing ? '编辑艺人资料（E2 artist）' : '新增艺人（E2 artist）',
-    label: existing ? '编辑唱片公司（E4 record_label）' : '新增唱片公司（E4 record_label）',
-    song: existing ? '编辑歌曲作品（E5 song）' : '新增歌曲作品（E5 song）',
-    track: '编辑曲目位置与歌曲信息（album_song + song）',
-    list: existing ? '编辑专题清单（E6 album_list）' : '新建专题清单（E6 album_list）'
+    album: '新增专辑',
+    artist: existing ? '编辑艺人' : '新增艺人',
+    label: existing ? '编辑唱片公司' : '新增唱片公司',
+    song: existing ? '编辑歌曲' : '新增歌曲',
+    track: '编辑曲目',
+    list: existing ? '编辑专题清单' : '新建专题清单'
   };
   $('#entityDialogTitle').textContent = titles[kind];
 
   let html = '';
   if (kind === 'album') {
     html = `
-      <label>专辑标题 *<input name="title" required maxlength="300" placeholder="如：城市的清晨"></label>
+      <label>专辑标题 *<input name="title" required maxlength="300" placeholder="如：万能青年旅店"></label>
       <label>专辑类型 *
         <select name="album_type">
-          <option value="album">album（录音室专辑）</option>
-          <option value="ep">ep（迷你专辑）</option>
-          <option value="single">single（单曲）</option>
-          <option value="compilation">compilation（精选/合辑）</option>
-          <option value="other">other（其他）</option>
+          <option value="album">录音室专辑</option>
+          <option value="ep">迷你专辑 (EP)</option>
+          <option value="single">单曲</option>
+          <option value="compilation">精选 / 合辑</option>
+          <option value="other">其他</option>
         </select>
       </label>
       <label>首发年份（1000–2100）<input name="first_release_year" type="number" min="1000" max="2100" placeholder="2026"></label>
-      <label>主要艺人名称（可选，自动复用或新建）<input name="artist_name" maxlength="200" placeholder="如：纸飞机乐队"></label>
-      <label>发行唱片公司（可选，自动复用或新建）<input name="label_name" maxlength="200" placeholder="如：晴天唱片"></label>
+      <label>主要艺人名称（可选）<input name="artist_name" maxlength="200" placeholder="如：Radiohead"></label>
+      <label>发行唱片公司（可选）<input name="label_name" maxlength="200" placeholder="如：摩登天空"></label>
       <label>封面 URL（可选）<input name="cover_url" type="url" placeholder="https://..."></label>
       <label>专辑简介<textarea name="description" class="note" rows="2"></textarea></label>
       <label>同时加入个人收藏
         <select name="collect_status">
-          <option value="">暂不加入收藏（仅入共享曲库）</option>
-          <option value="wish">加入想听（wish）</option>
-          <option value="listened">加入听过（listened）</option>
+          <option value="">暂不加入收藏</option>
+          <option value="wish">加入想听</option>
+          <option value="listened">加入听过</option>
         </select>
       </label>`;
   } else if (kind === 'artist') {
@@ -1581,11 +1641,11 @@ function openEntityModal(kind, existing = null) {
     const tr = existing.track;
     html = `
       <div class="form-two">
-        <label>碟号（disc_no）*<input name="disc_no" type="number" min="1" required value="${esc(tr.disc_no)}"></label>
-        <label>曲序（track_no）*<input name="track_no" type="number" min="1" required value="${esc(tr.track_no)}"></label>
+        <label>碟号 *<input name="disc_no" type="number" min="1" required value="${esc(tr.disc_no)}"></label>
+        <label>曲序 *<input name="track_no" type="number" min="1" required value="${esc(tr.track_no)}"></label>
       </div>
-      <label>该专辑版本时长（秒，可选）<input name="duration_sec" type="number" min="0" value="${esc(tr.duration_sec ?? '')}"></label>
-      <label>歌曲作品标题（同步更新 E5 song）*<input name="title" required maxlength="300" value="${esc(tr.title || '')}"></label>
+      <label>时长（秒，可选）<input name="duration_sec" type="number" min="0" value="${esc(tr.duration_sec ?? '')}"></label>
+      <label>歌曲标题 *<input name="title" required maxlength="300" value="${esc(tr.title || '')}"></label>
       <label>作曲署名<input name="composer" maxlength="500" value="${esc(tr.composer || '')}"></label>
       <label>作词署名<input name="lyricist" maxlength="500" value="${esc(tr.lyricist || '')}"></label>
       <label>语言<input name="language" maxlength="32" value="${esc(tr.language || '')}"></label>`;
@@ -1628,23 +1688,25 @@ async function setView(view, { preserveDisplayFilters = false, discoverMode = nu
     state.filters.status = view === 'wall' ? 'all' : view;
   }
 
-  const meta = {
-    home: ['聆听空间', '连接公开音乐库与本地 PostgreSQL 关系库。'],
-    wall: ['我的唱片墙', '所有收藏查询均通过 PostgreSQL 原生 SQL 执行，支持多条件组合筛选。'],
-    discover: ['发现与导入', '从 MusicBrainz / Apple Music 检索并单事务导入本地关系库，或浏览共享本地曲库。'],
-    listened: ['听过', '已标记为 listened 的个人收藏，可设置 0–10 分评价。'],
-    wish: ['想听', '已标记为 wish 的个人收藏（遵循数据库约束：想听状态不可评分）。'],
-    lists: ['专题清单', 'E6 独立实体：支持空清单、包含本地未收藏专辑，以及通过 DEFERRABLE 延迟唯一约束原子重排顺序。'],
-    catalog: ['资料库管理', '完整原生 SQL 增删改查：管理共享逻辑专辑、艺人、唱片公司与歌曲作品。'],
-    rankings: ['排行与审计', 'CTE 去重统计艺人/厂牌/清单排行，并展示触发器自动写入的 JSONB 收藏变更审计快照。'],
-    filters: ['范围筛选', '使用 0–10 双滑块与多维组合条件实时检索你的 PostgreSQL 收藏库。'],
-    display: ['墙面展示', '让收藏的唱片缓慢流动，支持暂停、全屏与 PNG 截图导出。']
-  }[view] || ['我的唱片墙', ''];
+  const titles = {
+    home: '聆听空间',
+    wall: '我的唱片墙',
+    discover: '发现与导入',
+    listened: '听过',
+    wish: '想听',
+    lists: '专题清单',
+    catalog: '资料库管理',
+    rankings: '排行与审计',
+    filters: '范围筛选',
+    display: '墙面展示'
+  };
+  const pageTitle = titles[view] || '我的唱片墙';
 
-  $('#pageTitle').textContent = meta[0];
-  $('#breadcrumb').textContent = meta[0];
-  $('#pageDescription').textContent = meta[1];
-  document.title = `${meta[0]} · Album Wall`;
+  $('#pageTitle').textContent = pageTitle;
+  $('#breadcrumb').textContent = pageTitle;
+  $('#pageDescription').textContent = '';
+  $('#pageDescription').hidden = true;
+  document.title = `${pageTitle} · Album Wall`;
 
   const hideHero = view === 'home' || view === 'display';
   $('#welcomeSection').hidden = view !== 'home';
@@ -1708,15 +1770,15 @@ function openAuthModal(mode = 'login') {
 
 async function openSettingsModal() {
   if (!$('#settingsDialog').open) $('#settingsDialog').showModal();
-  $('#dbSummaryText').textContent = '正在读取 PostgreSQL 表统计…';
+  $('#dbSummaryText').textContent = '正在读取数据库状态…';
   const status = await checkDbStatus();
   if (!status) {
-    $('#dbSummaryText').textContent = `无法连接 PostgreSQL：${state.dbError}`;
+    $('#dbSummaryText').textContent = `无法连接数据库：${state.dbError}`;
     $('#dbTableCounts').innerHTML = '';
     return;
   }
   $('#dbSummaryText').textContent =
-    `已连接 PostgreSQL ${status.version} · 数据库 ${status.database}（schema: ${status.schema || 'album_wall'}） · ${status.entityCount} 个独立业务实体 / ${status.businessTableCount} 张业务表 + ${status.auditTableCount} 张 JSONB 审计表（零 ORM 原生 SQL）`;
+    `已连接 PostgreSQL ${status.version} · 数据库 ${status.database}（schema: ${status.schema || 'album_wall'}）`;
   $('#dbTableCounts').innerHTML = Object.entries(status.counts)
     .map(([tbl, cnt]) => `<div class="table-count-cell"><code>${esc(tbl)}</code><strong>${cnt}</strong></div>`)
     .join('');
@@ -1975,7 +2037,7 @@ function bindEvents() {
   $('#editListBtn').addEventListener('click', () => { if (state.activeListDetail) openEntityModal('list', state.activeListDetail); });
   $('#deleteListBtn').addEventListener('click', async () => {
     if (!state.activeListDetail) return;
-    if (!confirm(`确定删除专题清单《${state.activeListDetail.name}》？（仅清理清单条目，不删除共享专辑与个人收藏）`)) return;
+    if (!confirm(`确定删除专题清单《${state.activeListDetail.name}》？`)) return;
     try {
       await listApi.remove(state.activeListDetail.list_id);
       toast('专题清单已删除');
@@ -1994,7 +2056,7 @@ function bindEvents() {
     if (!albumId || !state.activeListId) return;
     try {
       await listApi.addItem(state.activeListId, albumId);
-      toast('已通过 add_album_to_list 加入专题清单');
+      toast('已加入专题清单');
       await renderListsView();
     } catch (error) { toast(error.message); }
   });
@@ -2036,7 +2098,7 @@ function bindEvents() {
     try {
       await collectionApi.upsert(album.album_id, { status, rating, review });
       $('#albumDialog').close();
-      toast('收藏已保存（已触发 set_collection 与 JSONB 审计记录）');
+      toast('收藏已保存');
       await Promise.all([checkDbStatus(), refreshStats(), renderCurrentView()]);
     } catch (error) {
       $('#recordError').textContent = error.message;
@@ -2050,7 +2112,7 @@ function bindEvents() {
     try {
       await collectionApi.remove(album.album_id);
       $('#albumDialog').close();
-      toast('已移出个人收藏（已记录 DELETE 审计，共享专辑保留）');
+      toast('已移出收藏');
       await Promise.all([checkDbStatus(), refreshStats(), renderCurrentView()]);
     } catch (error) {
       $('#recordError').textContent = error.message;
@@ -2092,11 +2154,11 @@ function bindEvents() {
   $('#deleteAlbumBtn').addEventListener('click', async () => {
     const album = state.editingDetail;
     if (!album) return;
-    if (!confirm(`确认删除专辑《${album.title}》？\n如果已被收藏或清单引用，PostgreSQL 外键 RESTRICT 将自动阻止删除。`)) return;
+    if (!confirm(`确认删除专辑《${album.title}》？`)) return;
     try {
       await albumApi.remove(album.album_id);
       $('#albumDialog').close();
-      toast('本地专辑已删除（级联清理了关联曲目与艺人联系）');
+      toast('专辑已删除');
       await Promise.all([checkDbStatus(), refreshStats(), renderCurrentView()]);
     } catch (error) { toast(error.message); }
   });
@@ -2152,7 +2214,7 @@ function bindEvents() {
     };
     try {
       await albumApi.addTrack(album.album_id, payload);
-      toast('已添加曲目至 album_song');
+      toast('已添加曲目');
       await openAlbumModal(album.album_id, 'manage');
       await renderCurrentView();
     } catch (error) { toast(error.message); }
@@ -2179,7 +2241,7 @@ function bindEvents() {
         };
         const res = await albumApi.create(payload);
         $('#entityDialog').close();
-        toast(`已录入逻辑专辑《${res.album.title}》`);
+        toast(`已新增专辑《${res.album.title}》`);
       } else if (modal.kind === 'artist') {
         if (modal.existing) await artistApi.update(modal.existing.artist_id, data);
         else await artistApi.create(data);
@@ -2207,7 +2269,7 @@ function bindEvents() {
           language: data.language || null
         });
         $('#entityDialog').close();
-        toast('曲目位置与歌曲信息已更新（UPDATE album_song + song）');
+        toast('曲目信息已更新');
         await openAlbumModal(albumId, 'manage');
       } else if (modal.kind === 'list') {
         if (modal.existing) await listApi.update(modal.existing.list_id, data);
@@ -2276,7 +2338,7 @@ function bindEvents() {
       });
       state.user = res.user;
       updateAuthUI();
-      toast('账号信息已更新（UPDATE app_user）');
+      toast('账号信息已更新');
       await renderCurrentView();
     } catch (error) {
       $('#profileError').textContent = error.message;
@@ -2286,9 +2348,7 @@ function bindEvents() {
   $('#deleteAccountBtn').addEventListener('click', async () => {
     if (!state.user) return;
     const password = prompt(
-      `确认永久注销账号「${state.user.username}」？\n` +
-      'PostgreSQL 外键 ON DELETE CASCADE 将级联清理你的个人收藏与专题清单，共享专辑与 collection_history 审计日志保留。\n' +
-      '请输入当前密码以确认注销：'
+      `确认永久注销账号「${state.user.username}」？注销后将清除你的个人收藏与专题清单。\n请输入当前密码以确认：`
     );
     if (password === null) return;
     $('#profileError').hidden = true;
@@ -2298,7 +2358,7 @@ function bindEvents() {
       state.user = null;
       updateAuthUI();
       $('#authDialog').close();
-      toast('账号已注销，个人收藏与专题清单已级联清理');
+      toast('账号已注销');
       await setView('home');
     } catch (error) {
       $('#profileError').textContent = error.message;
@@ -2319,10 +2379,10 @@ function bindEvents() {
   $('#importBuiltinBtn').addEventListener('click', async () => {
     if (!state.user) { $('#settingsDialog').close(); openAuthModal('login'); toast('请先登录账号后再导入演示备份'); return; }
     const btn = $('#importBuiltinBtn');
-    btn.disabled = true; btn.textContent = '事务导入中…';
+    btn.disabled = true; btn.textContent = '导入中…';
     try {
       const res = await dbApi.importBuiltinBackup();
-      toast(`已原子导入 ${res.importedCollections} 条收藏记录（新增 ${res.importedAlbums} 张逻辑专辑）`);
+      toast(`已导入 ${res.importedCollections} 条收藏（新增 ${res.importedAlbums} 张专辑）`);
       await Promise.all([openSettingsModal(), refreshStats(), renderCurrentView()]);
     } catch (error) {
       toast('导入失败：' + error.message);
@@ -2339,7 +2399,7 @@ function bindEvents() {
       const parsed = JSON.parse(await file.text());
       const res = await dbApi.importBackup(parsed);
       const listHint = res.importedLists ? `、${res.importedLists} 个专题清单` : '';
-      toast(`已事务导入 ${res.importedCollections} 条收藏（新增 ${res.importedAlbums} 张专辑${listHint}）`);
+      toast(`已导入 ${res.importedCollections} 条收藏（新增 ${res.importedAlbums} 张专辑${listHint}）`);
       await Promise.all([openSettingsModal(), refreshStats(), renderCurrentView()]);
     } catch (error) {
       toast('导入失败：' + error.message);
@@ -2353,7 +2413,7 @@ function bindEvents() {
       const data = await dbApi.exportBackup();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const saved = await downloadBlob(blob, `album-wall-${state.user.username}-${new Date().toISOString().slice(0, 10)}.json`);
-      if (saved) toast('已从 PostgreSQL 导出 JSON 备份');
+      if (saved) toast('已导出 JSON 备份');
     } catch (error) {
       toast('导出失败：' + error.message);
     }

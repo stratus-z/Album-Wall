@@ -281,8 +281,9 @@ export function createApp({
       // ---- E3: 逻辑专辑 + 外部事务导入 + 艺人/厂牌/曲目关联维护 ----
       if (path === '/api/albums' && method === 'GET') {
         const session = optionalAuth(req);
+        const q = url.searchParams.get('q') || '';
         const items = await repo.listAlbums(getDb(), session?.userId || null, {
-          q: url.searchParams.get('q') || '',
+          q,
           artistId: url.searchParams.get('artistId') || '',
           labelId: url.searchParams.get('labelId') || '',
           albumType: url.searchParams.get('albumType') || '',
@@ -293,7 +294,10 @@ export function createApp({
           limit: url.searchParams.get('limit') || 200,
           offset: url.searchParams.get('offset') || 0
         });
-        return json(res, 200, { items, total: items.length });
+        const totalRow = !q.trim() && !url.searchParams.get('artistId') && !url.searchParams.get('labelId') && !url.searchParams.get('albumType') && !url.searchParams.get('yearFrom') && !url.searchParams.get('yearTo')
+          ? await getDb().queryOne('SELECT COUNT(*)::int AS cnt FROM album')
+          : null;
+        return json(res, 200, { items, total: totalRow ? totalRow.cnt : items.length });
       }
       if (path === '/api/albums' && method === 'POST') {
         const session = requireAuth(req);
@@ -406,13 +410,15 @@ export function createApp({
 
       // ---- E2: 艺人 CRUD ----
       if (path === '/api/artists' && method === 'GET') {
+        const q = url.searchParams.get('q') || '';
         const items = await repo.listArtists(getDb(), {
-          q: url.searchParams.get('q') || '',
+          q,
           limit: url.searchParams.get('limit'),
           sortBy: url.searchParams.get('sortBy') || '',
           sortDir: url.searchParams.get('sortDir') || ''
         });
-        return json(res, 200, { items });
+        const totalRow = !q.trim() ? await getDb().queryOne('SELECT COUNT(*)::int AS cnt FROM artist') : null;
+        return json(res, 200, { items, total: totalRow ? totalRow.cnt : items.length });
       }
       if (path === '/api/artists' && method === 'POST') {
         requireAuth(req);
@@ -435,13 +441,15 @@ export function createApp({
 
       // ---- E4: 唱片公司 CRUD ----
       if (path === '/api/labels' && method === 'GET') {
+        const q = url.searchParams.get('q') || '';
         const items = await repo.listLabels(getDb(), {
-          q: url.searchParams.get('q') || '',
+          q,
           limit: url.searchParams.get('limit'),
           sortBy: url.searchParams.get('sortBy') || '',
           sortDir: url.searchParams.get('sortDir') || ''
         });
-        return json(res, 200, { items });
+        const totalRow = !q.trim() ? await getDb().queryOne('SELECT COUNT(*)::int AS cnt FROM record_label') : null;
+        return json(res, 200, { items, total: totalRow ? totalRow.cnt : items.length });
       }
       if (path === '/api/labels' && method === 'POST') {
         requireAuth(req);
@@ -464,13 +472,15 @@ export function createApp({
 
       // ---- E5: 歌曲作品 CRUD ----
       if (path === '/api/songs' && method === 'GET') {
+        const q = url.searchParams.get('q') || '';
         const items = await repo.listSongs(getDb(), {
-          q: url.searchParams.get('q') || '',
+          q,
           limit: url.searchParams.get('limit'),
           sortBy: url.searchParams.get('sortBy') || '',
           sortDir: url.searchParams.get('sortDir') || ''
         });
-        return json(res, 200, { items });
+        const totalRow = !q.trim() ? await getDb().queryOne('SELECT COUNT(*)::int AS cnt FROM song') : null;
+        return json(res, 200, { items, total: totalRow ? totalRow.cnt : items.length });
       }
       if (path === '/api/songs' && method === 'POST') {
         requireAuth(req);

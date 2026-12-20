@@ -488,15 +488,40 @@ test('PostgreSQL 17 native SQL schema, DEFERRABLE swap, JSONB audit, CRUD, trans
   const residual = await db.queryOne("SELECT album_id FROM album WHERE title = 'Should Rollback Album'");
   assert.equal(residual, null, 'failed import transaction must leave zero residual rows');
 
-  // 11. Builtin 170-album JSON backup atomic import into test_alice
+  // 11. Builtin 170-album JSON backup atomic import into test_alice (including enriched labels, tracks & artist metadata)
   const backupRes = await apiJson(base, '/api/backup/import-builtin', { method: 'POST', token: aliceToken });
   assert.equal(backupRes.status, 200);
   assert.equal(backupRes.data.importedCollections, 170);
+
+  const enrichedCounts = await db.queryOne(`
+    SELECT
+      (SELECT COUNT(*)::int FROM record_label) AS labels,
+      (SELECT COUNT(*)::int FROM album_label) AS album_labels,
+      (SELECT COUNT(*)::int FROM album_song) AS tracks,
+      (SELECT COUNT(*)::int FROM artist WHERE country IS NOT NULL) AS artists_with_country
+  `);
+  assert.ok(enrichedCounts.labels >= 100, `expected >= 100 record labels after builtin import, got ${enrichedCounts.labels}`);
+  assert.ok(enrichedCounts.album_labels >= 170, `expected >= 170 album-label links, got ${enrichedCounts.album_labels}`);
+  assert.ok(enrichedCounts.tracks >= 1800, `expected >= 1800 tracks, got ${enrichedCounts.tracks}`);
+  assert.ok(enrichedCounts.artists_with_country >= 100, `expected >= 100 artists with country, got ${enrichedCounts.artists_with_country}`);
 
   const aliceWall = await apiJson(base, '/api/collections?minRating=9&sort=rating', { token: aliceToken });
   assert.equal(aliceWall.status, 200);
   assert.ok(aliceWall.data.items.length > 10);
   assert.ok(aliceWall.data.items.every(item => item.rating >= 9));
+
+  // Verify rankings are NOT artificially truncated at 50 artists / 30 labels and match summary artist count
+  const aliceStats = await apiJson(base, '/api/stats', { token: aliceToken });
+  assert.equal(aliceStats.status, 200);
+  assert.equal(aliceStats.data.artistRankings.length, aliceStats.data.summary.artists);
+  assert.ok(aliceStats.data.artistRankings.length > 50, 'artistRankings should include all collected artists without LIMIT 50 truncation');
+  assert.ok(aliceStats.data.labelRankings.length > 30, 'labelRankings should include all collected labels without LIMIT 30 truncation');
+
+  // Verify /api/songs reports true total count even when paginated by default limit=200
+  const songsPage = await apiJson(base, '/api/songs');
+  assert.equal(songsPage.status, 200);
+  assert.equal(songsPage.data.items.length, 200);
+  assert.ok(songsPage.data.total >= 1800, `expected true total songs >= 1800, got ${songsPage.data.total}`);
 
   // 12. E1 app_user UPDATE (username + password) & DELETE (ON DELETE CASCADE while preserving shared albums + collection_history)
   const regTemp = await apiJson(base, '/api/auth/register', {

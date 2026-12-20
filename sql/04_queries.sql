@@ -13,7 +13,7 @@ SELECT
   v.status, v.rating, v.review, v.added_at, v.listened_at
 FROM v_user_collection_wall v
 WHERE v.user_id = 1
-  AND v.first_release_year BETWEEN 2021 AND 2024
+  AND v.first_release_year BETWEEN 2010 AND 2024
   AND v.status = 'listened'
   AND v.rating BETWEEN 8.0 AND 10.0
   AND EXISTS (
@@ -23,7 +23,7 @@ WHERE v.user_id = 1
   )
 ORDER BY v.added_at DESC, v.album_id ASC;
 
--- Q2: 专辑曲目清单查询（专辑 6 中同一作品 song_id=2 出现两次且时长不同）
+-- Q2: 专辑曲目清单查询（按碟号与曲序升序返回专辑 6 完整曲目）
 SELECT x.disc_no, x.track_no, s.song_id, s.title, s.composer, s.lyricist, s.language, x.duration_sec
 FROM album_song x
 JOIN song s ON s.song_id = x.song_id
@@ -95,7 +95,7 @@ WHERE c.user_id = 1 AND c.status = 'listened' AND c.rating >= 8.0;
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT a.album_id, a.title, a.first_release_year
 FROM album a
-WHERE a.title ILIKE '%清晨%';
+WHERE a.title ILIKE '%万能%';
 
 -- U1 - U4: 事务演示（收藏维护、DEFERRABLE 清单交换、多表导入后统一回滚）
 CALL set_collection(1::bigint, 5::bigint, 'listened', 8.5, '事务演示新增收藏');

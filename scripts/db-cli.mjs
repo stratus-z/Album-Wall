@@ -82,7 +82,7 @@ async function main() {
         {
           title: '4. 标题任意子串模糊检索（pg_trgm GIN 索引）',
           sql: `EXPLAIN (ANALYZE, BUFFERS)
-                SELECT album_id, title, first_release_year FROM album WHERE title ILIKE '%清晨%'`
+                SELECT album_id, title, first_release_year FROM album WHERE title ILIKE '%万能%'`
         }
       ];
       for (const p of plans) {

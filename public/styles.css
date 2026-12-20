@@ -460,8 +460,9 @@ body { background: var(--paper); }
 .list-item-actions { display: flex; gap: 4px; align-items: center; }
 
 /* Tables for Catalog CRUD, Tracklists, Audit History */
-.catalog-toolbar { display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.catalog-toolbar { display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
 .catalog-toolbar input { flex: 1; max-width: 380px; }
+.catalog-count-hint { margin-right: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
 .relation-table-wrap { margin-top: 14px; }
 .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -487,7 +488,6 @@ body { background: var(--paper); }
 .table-count-cell strong { font-family: 'Consolas', monospace; color: var(--moss-dark); }
 
 .welcome-copy p { display: block !important; max-width: 440px; }
-.hero #pageDescription { display: block; margin-top: 6px; }
 
 @media (max-width: 900px) {
   .split-layout { grid-template-columns: 1fr; }

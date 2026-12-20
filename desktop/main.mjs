@@ -61,7 +61,7 @@ async function createWindow(port) {
     show: false,
     backgroundColor: '#f5f6f7',
     autoHideMenuBar: true,
-    title: '唱片墙 · Album Wall (PostgreSQL)',
+    title: '唱片墙 · Album Wall',
     icon: join(root, 'desktop/icon.png'),
     webPreferences: { preload: join(root, 'desktop/preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
